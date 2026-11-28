@@ -556,6 +556,8 @@ async def generate_reference_image_options(
             )
 
     if pending_jobs:
+        # Return the pooled connection while generating.
+        await session.commit()
         results = await asyncio.gather(
             *[
                 _generate_job(source_image_url, option)
@@ -680,6 +682,8 @@ async def _generate_phase_fallback_image_options(
             break
 
     if not all_exist:
+        # Return the pooled connection while generating.
+        await session.commit()
         # Generate the pair sequentially (anchor-then-edit)
         eccentric_result, concentric_result = await generate_exercise_phase_pair(
             context,

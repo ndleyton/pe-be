@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -496,7 +497,7 @@ async def test_generate_response_happy_path_with_persistence(monkeypatch):
                 )
             )
 
-    svc = ChatService(user_id=77, session=object(), llm_client=FakeClient())
+    svc = ChatService(user_id=77, session=AsyncMock(), llm_client=FakeClient())
     svc._get_system_prompt = lambda: "system prompt"
     saved_messages = []
 

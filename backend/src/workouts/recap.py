@@ -81,7 +81,11 @@ class WorkoutRecapService:
         *,
         raise_on_error: bool = False,
     ) -> Optional[str]:
-        """Generate a recap; strict callers own the commit and receive errors."""
+        """Generate a recap; strict callers own the final commit and receive errors.
+
+        Commits before calling Gemini to return the pooled connection, so callers
+        must not have uncommitted writes pending.
+        """
         workout = await get_workout_by_id(session, workout_id, user_id)
         if not workout:
             return None
@@ -286,6 +290,7 @@ Recap:"""
                 )
 
             client = genai.Client(api_key=settings.GOOGLE_AI_KEY)
+            await session.commit()
             response = await client.aio.models.generate_content(
                 model=settings.WORKOUT_RECAP_MODEL,
                 contents=[prompt],
@@ -317,7 +322,10 @@ Recap:"""
                     metadata={"status": "success"},
                 )
 
-            # 4. Save to workout
+            # 4. Save to workout, which may have been deleted during generation
+            workout = await get_workout_by_id(session, workout_id, user_id)
+            if not workout:
+                return None
             workout.recap = recap_text
             if raise_on_error:
                 await session.flush()

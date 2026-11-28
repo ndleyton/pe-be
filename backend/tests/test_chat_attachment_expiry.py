@@ -186,7 +186,10 @@ async def test_stalled_history_uploads_do_not_block_text_reply(
     conversation_id, user_id = conversation.id, attachment.user_id
     db_session.expire_all()
 
+    upload_transactions = []
+
     async def stall(**_kwargs):
+        upload_transactions.append(db_session.in_transaction())
         await asyncio.Event().wait()
 
     complete = AsyncMock(
@@ -210,6 +213,7 @@ async def test_stalled_history_uploads_do_not_block_text_reply(
         timeout=5,
     )
 
+    assert upload_transactions and not any(upload_transactions)
     assert result["message"] == "Hi!"
     # A per-image deadline would need at least 2s.
     assert loop.time() - started < 1.9

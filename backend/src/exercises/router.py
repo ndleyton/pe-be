@@ -1,5 +1,5 @@
 import re
-from typing import List, Optional
+from typing import List, Literal, Optional
 from fastapi import (
     Depends,
     APIRouter,
@@ -258,7 +258,7 @@ async def get_exercise_types(
         ge=1,
         description="Filter exercise types by muscle group ID",
     ),
-    order_by: Optional[str] = Query(
+    order_by: Literal["usage", "name"] = Query(
         default="usage",
         description="Sort order: 'usage' for usage-based sort, 'name' for alphabetical",
     ),

@@ -1405,6 +1405,10 @@ For workout logs, offer to help analyze performance and suggest improvements."""
 
             while True:
                 iteration_count += 1
+                if self.session:
+                    # Return the pooled connection; close() also drops leftovers
+                    # of a failed tool without expiring loaded objects.
+                    await self.session.close()
                 if iteration_count > max_tool_iterations:
                     if last_tool_outputs_texts:
                         response_text = (
@@ -1706,6 +1710,8 @@ For workout logs, offer to help analyze performance and suggest improvements."""
 
                 attachment = await self.get_attachment(part.attachment_id)
                 if not self._provider_file_is_fresh(attachment):
+                    # Return the pooled connection before waiting on Gemini.
+                    await self.session.commit()
                     try:
                         async with asyncio.timeout_at(upload_deadline):
                             uploaded = await self._get_llm_client().aupload_file(
