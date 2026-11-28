@@ -45,17 +45,3 @@ if (!config.apiBaseUrl) {
     "[CONFIG] Missing required environment variable: VITE_API_BASE_URL",
   );
 }
-
-// Only validate PostHog variables if not in test environment
-if (!config.isTest) {
-  if (!config.posthogApiKey) {
-    throw new Error(
-      "[CONFIG] Missing required environment variable: VITE_PUBLIC_POSTHOG_KEY",
-    );
-  }
-  if (!config.posthogHost) {
-    throw new Error(
-      "[CONFIG] Missing required environment variable: VITE_PUBLIC_POSTHOG_HOST",
-    );
-  }
-}
