@@ -314,6 +314,7 @@ async def update_chat_attachment_provider_ref(
 ) -> ChatAttachment:
     attachment.provider_file_name = provider_file_name
     attachment.provider_file_uri = provider_file_uri
+    attachment.provider_uploaded_at = datetime.now(timezone.utc)
     await session.commit()
     await session.refresh(attachment)
     return attachment

@@ -119,6 +119,9 @@ class ChatAttachment(Base):
     provider_file_uri: Mapped[Optional[str]] = mapped_column(
         String(1024), nullable=True
     )
+    provider_uploaded_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
