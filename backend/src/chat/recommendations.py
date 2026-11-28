@@ -139,7 +139,15 @@ def _score_candidate(
 
     name_overlap = query_tokens & name_tokens
     if name_overlap:
-        raw_score += min(8.0, 4.0 * len(name_overlap))
+        name_score = min(8.0, 4.0 * len(name_overlap))
+        # Filler is ignored, so short names like "Leg Day" need credit for full matches.
+        name_words = {token for token in name_tokens if not token.isdigit()}
+        if name_words and name_words <= name_overlap:
+            name_score = max(name_score, 6.0)
+        name = _normalize(summary.get("name"))
+        if " " in name and _contains_any(_normalize(filters.query), (name,)):
+            name_score = 8.0
+        raw_score += name_score
         reasons.append("name match")
 
     category_overlap = query_tokens & category_tokens

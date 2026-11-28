@@ -346,35 +346,65 @@ def test_rank_recommendations_keeps_precise_score_for_gating():
     assert ranked[0].score > 0.78
 
 
-def test_rank_recommendations_ignores_filler_words_in_name_matches():
-    unrelated = {
-        "id": 7,
-        "name": "My Routine for the Day",
-        "description": None,
-        "visibility": "public",
-        "is_readonly": False,
-        "times_used": 0,
-        "exercise_names_preview": [],
-    }
+def _rank_routine(name, query, days_per_week=None, **overrides):
+    ranked = rank_recommendations(
+        [
+            {
+                "id": 7,
+                "name": name,
+                "description": None,
+                "visibility": "public",
+                "is_readonly": False,
+                "times_used": 0,
+                "exercise_names_preview": [],
+                **overrides,
+            }
+        ],
+        RecommendationFilters(query=query, days_per_week=days_per_week),
+        preview_key="exercise_names_preview",
+        limit=3,
+    )
+    return ranked[0].score if ranked else None
 
+
+def test_rank_recommendations_ignores_filler_words_in_name_matches():
     assert (
-        rank_recommendations(
-            [unrelated],
-            RecommendationFilters(query="recommend a routine for the day"),
-            preview_key="exercise_names_preview",
-            limit=3,
+        _rank_routine("My Routine for the Day", "recommend a routine for the day")
+        is None
+    )
+    # Popular and described, so a match on the injected "day" alone would clear 0.45.
+    assert (
+        _rank_routine(
+            "Chest Day",
+            "mobility",
+            days_per_week=3,
+            description="A chest day.",
+            is_readonly=True,
+            times_used=20,
         )
-        == []
+        is None
     )
     assert (
-        rank_recommendations(
-            [unrelated],
-            RecommendationFilters(query="something", days_per_week=3),
-            preview_key="exercise_names_preview",
-            limit=3,
+        _rank_routine(
+            "Day 3", "mobility", days_per_week=3, is_readonly=True, times_used=20
         )
-        == []
+        is None
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "query", "days_per_week", "raw_score"),
+    [
+        ("Leg Day", "leg", None, 8.5),
+        ("Leg Day", "leg", 3, 8.5),
+        ("Leg Day", "leg day", None, 10.5),
+        ("Leg Day 1", "leg", None, 8.5),
+    ],
+)
+def test_rank_recommendations_keeps_short_name_matches(
+    name, query, days_per_week, raw_score
+):
+    assert _rank_routine(name, query, days_per_week) == pytest.approx(raw_score / 16)
 
 
 @pytest.mark.asyncio
