@@ -299,10 +299,13 @@ async def get_visible_programs_summary(
     order_by: str = "createdAt",
     category: str | None = None,
     author: str | None = None,
+    readonly_only: bool = False,
 ) -> list[dict]:
     query = select(RoutineProgram)
     query = _apply_visibility_filter(query, user_id)
 
+    if readonly_only:
+        query = query.where(RoutineProgram.is_readonly.is_(True))
     if category is not None:
         query = query.where(RoutineProgram.category == category)
     if author is not None:
@@ -389,8 +392,10 @@ async def get_visible_programs_summary(
     return summary_list
 
 
-async def get_public_program_equipment(session: AsyncSession) -> dict[int, list[str]]:
-    """Equipment and name of every exercise in each public program."""
+async def get_public_program_exercises(
+    session: AsyncSession,
+) -> dict[int, list[tuple[str | None, str]]]:
+    """Equipment and name of every exercise in each curated public program."""
     result = await session.execute(
         select(RoutineProgramDay.program_id, ExerciseType.equipment, ExerciseType.name)
         .join(RoutineProgram, RoutineProgramDay.program_id == RoutineProgram.id)
@@ -400,12 +405,13 @@ async def get_public_program_equipment(session: AsyncSession) -> dict[int, list[
         )
         .join(ExerciseType, ExerciseTemplate.exercise_type_id == ExerciseType.id)
         .where(RoutineProgram.visibility == RoutineProgram.ProgramVisibility.public)
+        .where(RoutineProgram.is_readonly.is_(True))
         .distinct()
     )
-    equipment: dict[int, list[str]] = {}
-    for program_id, *labels in result.all():
-        equipment.setdefault(program_id, []).extend(filter(None, labels))
-    return equipment
+    exercises: dict[int, list[tuple[str | None, str]]] = {}
+    for program_id, equipment, name in result.all():
+        exercises.setdefault(program_id, []).append((equipment, name))
+    return exercises
 
 
 def _weekly_frequency(days: Sequence[RoutineProgramDay]) -> int | None:

@@ -6,6 +6,7 @@ from src.exercises.substitution_service import ExerciseSubstitutionService
 
 
 _MIN_SCORE = 0.45
+_STRONG_SCORE = 0.75
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _QUOTED_RE = re.compile(r'["“]([^"“”]+)["”]')
 # Filler and generic request words that would otherwise count as name/description matches.
@@ -13,7 +14,8 @@ _STOPWORDS = frozenset(
     "a an the for to of and or in on at with my me i you your some any can could "
     "please recommend suggest give find show want need looking good best new "
     "routine routines program programs plan plans workout workouts "
-    "day days week weeks per minute minutes".split()
+    "day days week weeks per minute minutes "
+    "no not without avoid except".split()
 )
 
 _SPLIT_PHRASES = {
@@ -49,40 +51,36 @@ _EQUIPMENT_PHRASES = {
     "gym": ("gym", "commercial gym", "full gym"),
 }
 
-_EXCLUDABLE_EQUIPMENT = {
+# Names used by the recommendation tools and by stored exercise equipment.
+_EQUIPMENT_TERMS = {
     **ExerciseSubstitutionService.KNOWN_EQUIPMENT_KEYWORDS,
-    "bodyweight": {"bodyweight", "body weight", "bw", "calisthenics"},
+    "cable": {"cable", "cables", "cable machine", "cable machines"},
+    "kettlebell": {"kettlebell", "kettlebells", "kettle bell", "kettle bells", "kb"},
+    "ez bar": {"ez bar", "e z curl bar", "ez curl bar", "e z bar"},
+    "pull-up bar": {
+        *ExerciseSubstitutionService.KNOWN_EQUIPMENT_KEYWORDS["pull-up bar"],
+        *("pull up", "pull ups", "pullup", "pullups"),
+        *("chin up", "chin ups", "chinup", "chinups"),
+    },
+    "bodyweight": {"bodyweight", "body weight", "bw", "body only", "calisthenics"},
     "gym": {"gym", "gyms"},
 }
-_EXCLUDABLE_TERM = "|".join(
-    sorted(
-        {
-            re.escape(term.replace("-", " "))
-            for phrases in (
-                _EXCLUDABLE_EQUIPMENT,
-                _SPLIT_PHRASES,
-                _GOAL_PHRASES,
-                _EQUIPMENT_PHRASES,
-            )
-            for terms in phrases.values()
-            for term in terms
-        },
-        key=len,
-        reverse=True,
-    )
+_EQUIPMENT_BY_TERM = {
+    " ".join(_TOKEN_RE.findall(term)): equipment
+    for equipment, terms in _EQUIPMENT_TERMS.items()
+    for term in terms
+}
+# Longest first, so "smith machine" is not also read as "machine".
+_EQUIPMENT_TERM = "|".join(sorted(_EQUIPMENT_BY_TERM, key=len, reverse=True))
+_EQUIPMENT_RE = re.compile(rf"\b(?:{_EQUIPMENT_TERM})\b")
+# Library descriptions such as "no barbell or machines needed" or "barbell-free".
+_UNUSED_EQUIPMENT_RE = re.compile(
+    rf"\b(?:no|without)\s+(?:any\s+|a\s+)?(?:{_EQUIPMENT_TERM})\b"
+    rf"(?:\s+(?:or|nor)\s+(?:{_EQUIPMENT_TERM})\b)*"
+    rf"|\b(?:{_EQUIPMENT_TERM})\s+free\b(?!\s+weights?\b)"
 )
-_EXCLUSION_RE = re.compile(
-    # "no barbell", "don't have access to a barbell", "without any machines"
-    r"\b(?:no|not|non|without|avoid|avoiding|exclude|excluding|except|never|cant|"
-    r"cannot|dont|doesnt|wont|skip|lack|lacking)\s+"
-    r"(?:(?:have|has|having|use|using|want|need|like|do|doing|own|include|including|"
-    r"require|requires|requiring|involve|involving|access|to|for|any|a|an|the|my)\s+)*"
-    rf"(?:{_EXCLUDABLE_TERM})\b"
-    # "... or machines", "..., machines, or cables", "... and machines"
-    rf"(?:(?:\s*,\s*(?:{_EXCLUDABLE_TERM})\b)*(?:\s*,?\s+(?:or|nor|and)\s+|\s*/\s*)"
-    rf"(?:(?:any|a|an|the)\s+)?(?:{_EXCLUDABLE_TERM})\b(?!\s+only\b))*"
-    # "barbell-free"
-    rf"|\b(?:{_EXCLUDABLE_TERM})\s+free\b(?!\s+weights?\b)"
+_GENERIC_EXERCISE_WORDS = frozenset(
+    "exercise movement variation work training any all heavy".split()
 )
 _SCHEDULE_WORDS = frozenset(
     "one two three four five six seven times weekly schedule split train training "
@@ -95,7 +93,9 @@ class RecommendationFilters:
     query: str
     goal: str | None = None
     experience_level: str | None = None
-    equipment: str | None = None
+    available_equipment: tuple[str, ...] = ()
+    excluded_equipment: tuple[str, ...] = ()
+    excluded_exercises: tuple[str, ...] = ()
     days_per_week: int | None = None
     session_length_minutes: int | None = None
     constraints: str | None = None
@@ -106,6 +106,12 @@ class RankedRecommendation:
     summary: dict[str, Any]
     score: float
     reason: str
+    # Limits the stored data could not confirm, so this is never a strong match.
+    unverified: tuple[str, ...] = ()
+
+    @property
+    def is_strong(self) -> bool:
+        return self.score >= _STRONG_SCORE and not self.unverified
 
 
 def _normalize(value: str | None) -> str:
@@ -130,38 +136,116 @@ def _detect_features(text: str, phrase_map: dict[str, tuple[str, ...]]) -> set[s
     }
 
 
-def _split_exclusions(text: str | None) -> tuple[str, str]:
-    """Return the text without its exclusions, and the exclusions themselves."""
-    cleaned = re.sub(r"['’]", "", (text or "").casefold())
-    cleaned = re.sub(r"[-\s]+", " ", cleaned)
-    excluded = " ".join(match.group() for match in _EXCLUSION_RE.finditer(cleaned))
-    return _EXCLUSION_RE.sub(" ", cleaned), excluded
-
-
-def excluded_equipment(filters: RecommendationFilters) -> set[str]:
+def _find_equipment(text: str | None) -> set[str]:
     return {
-        equipment
-        for text in (
-            filters.query,
-            filters.goal,
-            filters.equipment,
-            filters.constraints,
-        )
-        for equipment in _detect_features(
-            _split_exclusions(text)[1], _EXCLUDABLE_EQUIPMENT
-        )
+        _EQUIPMENT_BY_TERM[term] for term in _EQUIPMENT_RE.findall(_normalize(text))
     }
 
 
-def _has_excluded_equipment(
-    summary: dict[str, Any], preview_key: str, excluded: set[str]
-) -> bool:
-    # Candidates may describe what they leave out ("no barbell needed").
-    texts = [_candidate_text(summary, preview_key), *summary.get("equipment", [])]
-    return any(
-        _detect_features(_split_exclusions(text)[0], _EXCLUDABLE_EQUIPMENT) & excluded
-        for text in texts
-    )
+def _without_unused_equipment(text: str | None) -> str:
+    return _UNUSED_EQUIPMENT_RE.sub(" ", _normalize(text))
+
+
+def _stem(word: str) -> str:
+    if len(word) > 4 and word.endswith("ies"):
+        word = word[:-3] + "y"
+    elif word.endswith(("sses", "shes", "ches", "xes")):
+        word = word[:-2]
+    elif word.endswith("s") and not word.endswith("ss"):
+        word = word[:-1]
+    if word.endswith("ing") and re.search("[aeiou]", word[:-3]):
+        word = word[:-3]
+        if len(word) > 3 and word[-1] == word[-2] and word[-1] not in "ls":
+            word = word[:-1]
+    return word[:-1] if len(word) > 3 and word.endswith("e") else word
+
+
+def _stems(text: str | None) -> list[str]:
+    return [_stem(word) for word in _normalize(text).split()]
+
+
+_GENERIC_EXERCISE_STEMS = frozenset(map(_stem, _GENERIC_EXERCISE_WORDS))
+
+
+def _exercise_stems(term: str) -> list[str]:
+    return [stem for stem in _stems(term) if stem not in _GENERIC_EXERCISE_STEMS]
+
+
+def _has_exercise(text: str | None, term: str) -> bool:
+    wanted = _exercise_stems(term)
+    words = _stems(text)
+    # "pull ups" and "pullups" are the same exercise.
+    known = {*words, *(a + b for a, b in zip(words, words[1:]))}
+    return bool(wanted) and (set(wanted) <= known or "".join(wanted) in known)
+
+
+def _remove_exclusions(text: str | None, filters: RecommendationFilters) -> str:
+    """Drop excluded terms, so that "no bands" earns no points for bands."""
+    excluded = set(filters.excluded_equipment)
+    words = _EQUIPMENT_RE.sub(
+        lambda match: (
+            " " if _EQUIPMENT_BY_TERM[match.group()] in excluded else match.group()
+        ),
+        _normalize(text),
+    ).split()
+    for term in filters.excluded_exercises:
+        wanted = _exercise_stems(term)
+        variants = [wanted, ["".join(wanted)]] if wanted else []
+        for variant in variants:
+            size = len(variant)
+            start = 0
+            while start + size <= len(words):
+                if [_stem(word) for word in words[start : start + size]] == variant:
+                    del words[start : start + size]
+                else:
+                    start += 1
+    return " ".join(words)
+
+
+def _check_limits(
+    summary: dict[str, Any],
+    preview_key: str,
+    filters: RecommendationFilters,
+    exclusions_known: bool,
+) -> tuple[str, ...] | None:
+    """Return the limits that could not be checked, or None if one is broken."""
+    exercises: list[tuple[str | None, str]] = summary.get("exercises", [])
+    text = _without_unused_equipment(_candidate_text(summary, preview_key))
+    title = f"{summary.get('name') or ''} {summary.get('category') or ''}"
+    stated = _find_equipment(text)
+    required = set(stated)
+    equipment_known = bool(exercises)
+    for equipment, name in exercises:
+        found = _find_equipment(equipment) | _find_equipment(name)
+        required |= found
+        if equipment and not _find_equipment(equipment):
+            required.add(_normalize(equipment))
+        elif not found:
+            equipment_known = False
+
+    if required & set(filters.excluded_equipment):
+        return None
+    available = set(filters.available_equipment)
+    if available and required - available - {"bodyweight", "gym"}:
+        return None
+    if available and "gym" in stated and available <= {"bodyweight"}:
+        return None
+    names = [title, *(name for _, name in exercises), *summary.get(preview_key, [])]
+    if any(
+        _has_exercise(name, term)
+        for term in filters.excluded_exercises
+        for name in names
+    ):
+        return None
+
+    unverified = []
+    if (available or filters.excluded_equipment) and not equipment_known:
+        unverified.append("equipment")
+    if filters.excluded_exercises and not (exercises and exclusions_known):
+        unverified.append("excluded exercises")
+    if filters.constraints:
+        unverified.append("other limits")
+    return tuple(unverified)
 
 
 def _only_asks_for_frequency(filters: RecommendationFilters) -> bool:
@@ -170,7 +254,9 @@ def _only_asks_for_frequency(filters: RecommendationFilters) -> bool:
         (
             filters.goal,
             filters.experience_level,
-            filters.equipment,
+            filters.available_equipment,
+            filters.excluded_equipment,
+            filters.excluded_exercises,
             filters.constraints,
             filters.session_length_minutes,
             _QUOTED_RE.search(filters.query),
@@ -202,20 +288,17 @@ def _score_candidate(
     *,
     preview_key: str,
     is_program: bool,
+    unverified: tuple[str, ...],
 ) -> RankedRecommendation:
-    query, _ = _split_exclusions(filters.query)
-    goal, _ = _split_exclusions(filters.goal)
-    experience_level, _ = _split_exclusions(filters.experience_level)
-    equipment, _ = _split_exclusions(filters.equipment)
-    constraints, _ = _split_exclusions(filters.constraints)
+    query = _remove_exclusions(filters.query, filters)
+    goal = _remove_exclusions(filters.goal, filters)
+    experience_level = _remove_exclusions(filters.experience_level, filters)
     query_text = " ".join(
         str(part)
         for part in (
             query,
             goal,
             experience_level,
-            equipment,
-            constraints,
             f"{filters.days_per_week} day" if filters.days_per_week else None,
             (
                 f"{filters.session_length_minutes} minute"
@@ -283,8 +366,8 @@ def _score_candidate(
     times_used = int(summary.get("times_used") or 0)
     raw_score += min(1.0, times_used / 20)
 
-    candidate_normalized = _normalize(
-        _split_exclusions(_candidate_text(summary, preview_key))[0]
+    candidate_normalized = _without_unused_equipment(
+        _candidate_text(summary, preview_key)
     )
     query_features = (
         _detect_features(query_text, _SPLIT_PHRASES)
@@ -300,10 +383,6 @@ def _score_candidate(
     if feature_matches:
         raw_score += min(6.0, 2.0 * len(feature_matches))
         reasons.append("matches " + ", ".join(sorted(feature_matches)[:3]) + " intent")
-
-    equipment_features = _detect_features(equipment, _EQUIPMENT_PHRASES)
-    if equipment_features and not (equipment_features & candidate_features):
-        raw_score -= 3.0
 
     goal_features = _detect_features(
         f"{goal} {experience_level}",
@@ -345,6 +424,7 @@ def _score_candidate(
         summary=summary,
         score=score,
         reason="; ".join(reasons[:3]).capitalize() + ".",
+        unverified=unverified,
     )
 
 
@@ -356,19 +436,31 @@ def rank_recommendations(
     limit: int,
     is_program: bool = False,
 ) -> list[RankedRecommendation]:
-    excluded = excluded_equipment(filters)
+    # An exclusion that matches no exercise at all may just be worded differently.
+    exercise_names = {
+        name for summary in summaries for _, name in summary.get("exercises", [])
+    }
+    exclusions_known = all(
+        any(_has_exercise(name, term) for name in exercise_names)
+        for term in filters.excluded_exercises
+    )
     ranked = [
         _score_candidate(
             summary,
             filters,
             preview_key=preview_key,
             is_program=is_program,
+            unverified=unverified,
         )
         for summary in summaries
-        if not (excluded and _has_excluded_equipment(summary, preview_key, excluded))
+        if (
+            unverified := _check_limits(summary, preview_key, filters, exclusions_known)
+        )
+        is not None
     ]
     ranked.sort(
         key=lambda item: (
+            not item.unverified,
             item.score,
             int(item.summary.get("times_used") or 0),
             -int(item.summary.get("id") or 0),

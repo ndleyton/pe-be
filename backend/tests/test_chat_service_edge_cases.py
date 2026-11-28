@@ -3,7 +3,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch, MagicMock
 from src.chat.recommendations import (
     RecommendationFilters,
-    excluded_equipment,
     rank_recommendations,
 )
 from src.chat.service import ChatService, PersonalizedRoutineSetArgs
@@ -258,7 +257,11 @@ async def test_recommend_existing_routines_emits_grounded_event(
         ],
     }
     mock_get_summaries.assert_awaited_once_with(
-        chat_service_with_db.session, None, offset=0, limit=1000
+        chat_service_with_db.session,
+        None,
+        offset=0,
+        limit=1000,
+        readonly_only=True,
     )
 
 
@@ -378,8 +381,9 @@ async def test_recommendations_rank_matches_beyond_the_first_page(
         "category": "Beginner",
     }
 
-    async def fetch_page(_session, user_id, *, offset, limit):
+    async def fetch_page(_session, user_id, *, offset, limit, readonly_only):
         assert user_id is None
+        assert readonly_only
         return library[offset : offset + limit]
 
     with patch(f"src.chat.service.{fetcher}", side_effect=fetch_page) as fetch:
@@ -392,8 +396,8 @@ async def test_recommendations_rank_matches_beyond_the_first_page(
     assert fetch.await_count == 3
 
 
-def _rank_routine(name, query, days_per_week=None, **overrides):
-    ranked = rank_recommendations(
+def _rank(name, query, *, filters=None, **overrides):
+    return rank_recommendations(
         [
             {
                 "id": 7,
@@ -406,54 +410,306 @@ def _rank_routine(name, query, days_per_week=None, **overrides):
                 **overrides,
             }
         ],
-        RecommendationFilters(query=query, days_per_week=days_per_week),
+        RecommendationFilters(query=query, **(filters or {})),
         preview_key="exercise_names_preview",
         limit=3,
     )
+
+
+def _rank_routine(name, query, days_per_week=None, **overrides):
+    ranked = _rank(name, query, filters={"days_per_week": days_per_week}, **overrides)
     return ranked[0].score if ranked else None
 
 
+_BARBELL = [("barbell", "Barbell Squat")]
+_DUMBBELL = [("dumbbell", "Goblet Squat")]
+_BODYWEIGHT = [("body only", "Push-Up")]
+
+
 @pytest.mark.parametrize(
-    ("query", "excluded"),
+    ("available", "exercises", "fits"),
     [
-        ("strength routine with no barbell", {"barbell"}),
-        ("strength, I don't have access to a barbell", {"barbell"}),
-        ("strength, I don’t want to use barbells", {"barbell"}),
-        ("barbell-free strength", {"barbell"}),
-        ("strength without barbells or machines", {"barbell", "machine"}),
-        ("no barbell, machine, or cable", {"barbell", "machine", "cable"}),
-        ("no barbell/machine", {"barbell", "machine"}),
-        ("no barbell, dumbbells only", {"barbell"}),
-        ("no barbell and dumbbells only", {"barbell"}),
-        ("strength with no pull-up bar", {"pull-up bar"}),
-        ("not only barbell strength", set()),
-        ("barbell strength", set()),
-        ("barbell free weights", set()),
-        ("home strength", set()),
+        (["dumbbell"], _BARBELL, False),
+        (["dumbbell"], _DUMBBELL, True),
+        (["dumbbell"], _BODYWEIGHT, True),
+        (["dumbbell"], [*_DUMBBELL, *_BARBELL], False),
+        (["dumbbell"], [("dumbbell", "Dumbbell Bench Press")], False),
+        (["dumbbell", "bench"], [("dumbbell", "Dumbbell Bench Press")], True),
+        (["bodyweight"], _BARBELL, False),
+        (["bodyweight"], _DUMBBELL, False),
+        (["bodyweight"], _BODYWEIGHT, True),
+        (["bodyweight"], [("body only", "Pull-Up")], False),
+        (["pull-up bar"], [("body only", "Pull-Up")], True),
+        (["bodyweight"], [("medicine ball", "Slam")], False),
+        (["bodyweight"], [(None, "Barbell Row")], False),
+        (["cable"], [("cable machine", "Fly")], True),
+        (["barbell"], [("e-z curl bar", "Curl")], False),
+        (["ez bar"], [("e-z curl bar", "Curl")], True),
+        ([], _BARBELL, True),
     ],
 )
-def test_excluded_equipment(query, excluded):
-    assert excluded_equipment(RecommendationFilters(query=query)) == excluded
-    assert (
-        excluded_equipment(RecommendationFilters(query="strength", constraints=query))
-        == excluded
+def test_rank_recommendations_enforces_available_equipment(available, exercises, fits):
+    ranked = _rank(
+        "Beginner Full Body",
+        "beginner full body",
+        filters={"available_equipment": tuple(available)},
+        exercises=exercises,
+    )
+    assert [item.is_strong for item in ranked] == ([True] if fits else [])
+
+
+def test_rank_recommendations_checks_equipment_the_text_mentions():
+    filters = {"available_equipment": ("dumbbell",)}
+    for text in ("A barbell plan.", "A gym plan for barbells."):
+        assert not _rank(
+            "Full Body",
+            "full body",
+            filters=filters,
+            description=text,
+            exercises=_DUMBBELL,
+        )
+    for text in ("No barbell or machine needed.", "Barbell-free."):
+        assert _rank(
+            "Full Body",
+            "full body",
+            filters=filters,
+            description=text,
+            exercises=_DUMBBELL,
+        )
+    assert not _rank(
+        "Full Body Gym",
+        "full body",
+        filters={"available_equipment": ("bodyweight",)},
+        exercises=_BODYWEIGHT,
     )
 
 
-def test_rank_recommendations_rejects_excluded_equipment():
-    query = "strength routine with no barbell"
+@pytest.mark.parametrize(
+    ("excluded", "exercises", "kept"),
+    [
+        ("smith machine", [("machine", "Leg Press")], True),
+        ("smith machine", [("smith machine", "Squat")], False),
+        ("machine", [("smith machine", "Squat")], True),
+        ("machine", [("machine", "Leg Press")], False),
+        ("barbell", _BARBELL, False),
+        ("barbell", [("dumbbell", "Press"), ("machine", "Leg Press")], True),
+        ("cable", [("cable machine", "Fly")], False),
+        ("kettlebell", [("kettlebells", "Swing")], False),
+    ],
+)
+def test_rank_recommendations_enforces_excluded_equipment(excluded, exercises, kept):
+    ranked = _rank(
+        "Full Body",
+        "full body",
+        filters={"excluded_equipment": (excluded,)},
+        exercises=exercises,
+    )
+    assert bool(ranked) is kept
+
+
+def test_rank_recommendations_gives_no_points_for_excluded_terms():
     popular = {"is_readonly": True, "times_used": 20}
 
-    assert _rank_routine("Barbell Strength", "barbell strength", **popular)
-    assert _rank_routine("Barbell Strength", query, **popular) is None
-    assert _rank_routine("Strength", query, equipment=["Barbell"], **popular) is None
-    assert _rank_routine("Strength", query, equipment=["Dumbbell"], **popular)
-    assert _rank_routine("Strength", query, description="No barbell needed.", **popular)
-    # Excluded terms earn no points: both queries score the same.
-    assert _rank_routine("Strength", query, **popular) == _rank_routine(
-        "Strength", "strength routine", **popular
+    def score(name, query, exercises=_DUMBBELL, **filters):
+        ranked = _rank(name, query, filters=filters, exercises=exercises, **popular)
+        return ranked[0].score if ranked else None
+
+    # "no" and the excluded words are gone, the wanted words still count.
+    plain = score("Machine Strength", "machine strength", [("machine", "Leg Press")])
+    assert plain == score(
+        "Machine Strength",
+        "machine strength, no smith machine",
+        [("machine", "Leg Press")],
+        excluded_equipment=("smith machine",),
     )
-    assert _rank_routine("Cardio", "no cardio", **popular) is None
+    assert score("Gym Strength", "strength, I can't go to the gym") == 0.875
+    assert (
+        score(
+            "Gym Strength",
+            "strength, I can't go to the gym",
+            excluded_equipment=("gym",),
+        )
+        is None
+    )
+    for name in ("Band Strength", "Cable Strength", "Kettlebell Strength"):
+        assert (
+            score(
+                name,
+                "strength, no kettlebells, bands, cables",
+                excluded_equipment=("kettlebell", "band", "cable"),
+            )
+            is None
+        )
+    assert score(
+        "Dumbbell Strength",
+        "strength, no barbell, dumbbells or machines are fine",
+        excluded_equipment=("barbell",),
+    )
+    # Text about what a routine leaves out must not match the excluded words either.
+    for word, limit in (
+        ("bands", {"excluded_equipment": ("band",)}),
+        ("squats", {"excluded_exercises": ("squat",)}),
+    ):
+        (item,) = _rank(
+            "Strength",
+            f"strength, no {word}",
+            filters=limit,
+            exercises=[("machine", "Leg Press")],
+            description=f"No {word} needed.",
+            **popular,
+        )
+        assert item.score == score("Strength", "strength")
+    strength = score("Strength", "strength")
+    assert strength == score(
+        "Strength",
+        "strength, no bands",
+        excluded_equipment=("band",),
+        exercises=_DUMBBELL,
+    )
+    assert (
+        score(
+            "Leg Strength",
+            "leg strength, no squats",
+            [("machine", "Leg Press")],
+            excluded_exercises=("squats",),
+        )
+        is not None
+    )
+
+
+@pytest.mark.parametrize(
+    ("term", "name", "matches"),
+    [
+        ("squats", "Barbell Back Squat", True),
+        ("squatting", "Goblet Squats", True),
+        ("lunges", "Walking Lunge", True),
+        ("lunging", "Walking Lunges", True),
+        ("overhead pressing", "Dumbbell Overhead Press", True),
+        ("presses", "Bench Press", True),
+        ("jumping exercises", "Box Jump", True),
+        ("flies", "Cable Fly", True),
+        ("running", "Treadmill Run", True),
+        ("swings", "Kettlebell Swing", True),
+        ("pull ups", "Wide-Grip Pullup", True),
+        ("pullups", "Wide-Grip Pull-Up", True),
+        ("overhead press", "Bench Press", False),
+        ("row", "Narrow Stance Leg Press", False),
+        ("any exercises", "Leg Press", False),
+    ],
+)
+def test_rank_recommendations_enforces_excluded_exercises(term, name, matches):
+    ranked = _rank(
+        "Full Body",
+        "full body",
+        filters={"excluded_exercises": (term,)},
+        exercises=[("other", name)],
+    )
+    assert bool(ranked) is not matches
+
+
+def test_rank_recommendations_never_calls_unchecked_limits_strong():
+    def unverified(exercises=_DUMBBELL, **filters):
+        (item,) = _rank(
+            "Beginner Full Body",
+            "beginner full body",
+            filters=filters,
+            exercises=exercises,
+        )
+        assert item.score >= 0.75
+        assert item.is_strong is not bool(item.unverified)
+        return item.unverified
+
+    assert unverified() == ()
+    assert unverified(constraints="knee injury") == ("other limits",)
+    assert unverified([], available_equipment=("dumbbell",)) == ("equipment",)
+    assert unverified([(None, "Plank")], available_equipment=("dumbbell",)) == (
+        "equipment",
+    )
+    assert unverified([(None, "Plank")], excluded_equipment=("barbell",)) == (
+        "equipment",
+    )
+    # No exercise matches, so the exclusion may just be worded differently.
+    assert unverified(excluded_exercises=("kneeling",)) == ("excluded exercises",)
+
+
+def test_rank_recommendations_prefers_candidates_it_could_check():
+    def item(item_id, name, exercises):
+        return {
+            "id": item_id,
+            "name": name,
+            "visibility": "public",
+            "exercises": exercises,
+        }
+
+    ranked = rank_recommendations(
+        [
+            item(1, "Beginner Full Body", []),
+            item(2, "Full Body", _DUMBBELL),
+            item(3, "Beginner Full Body", [("machine", "Press")]),
+        ],
+        RecommendationFilters(
+            query="beginner full body", available_equipment=("dumbbell",)
+        ),
+        preview_key="exercise_names_preview",
+        limit=3,
+    )
+    assert [result.summary["id"] for result in ranked] == [2, 1]
+
+    ranked = rank_recommendations(
+        [
+            item(1, "Full Body A", [("machine", "Squat")]),
+            item(2, "Full Body B", [("machine", "Row")]),
+        ],
+        RecommendationFilters(query="full body", excluded_exercises=("squats",)),
+        preview_key="exercise_names_preview",
+        limit=3,
+    )
+    assert [(result.summary["id"], result.unverified) for result in ranked] == [(2, ())]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fetcher", "method"),
+    [
+        ("get_visible_routines_summary", "_recommend_existing_routines"),
+        ("get_visible_programs_summary", "_recommend_existing_routine_programs"),
+    ],
+)
+async def test_recommendations_report_unchecked_limits(
+    fetcher, method, chat_service_with_db
+):
+    summary = {"id": 7, "name": "Beginner Full Body", "visibility": "public"}
+    with patch(f"src.chat.service.{fetcher}", return_value=[summary]):
+        result = await getattr(chat_service_with_db, method)(
+            query="beginner full body", constraints="knee injury"
+        )
+    assert "NOT VERIFIED" in result
+    assert "other limits" in result
+    assert "Found a strong" not in result
+    assert "Do not call" not in result
+
+
+@pytest.mark.parametrize(
+    "tool_name", ["recommend_existing_routines", "recommend_existing_routine_programs"]
+)
+def test_recommendation_tools_take_limits_as_fixed_values(
+    tool_name, chat_service_no_db
+):
+    (tool,) = [
+        tool for tool in chat_service_no_db._get_tools() if tool.name == tool_name
+    ]
+    schema = tool.to_genai_tool_declaration().parameters.properties
+    assert "smith machine" in schema["excluded_equipment"].items.enum
+    assert "gym" in schema["excluded_equipment"].items.enum
+    assert "gym" not in schema["available_equipment"].items.enum
+
+    for limits in (
+        {"equipment": "dumbbells"},
+        {"excluded_equipment": ["boat"]},
+        {"available_equipment": ["gym"]},
+    ):
+        with pytest.raises(ValueError):
+            tool.normalize_args({"query": "full body", **limits})
 
 
 def _rank_program(query, weekly_frequency, days_per_week=3, **filters):
@@ -489,7 +745,8 @@ def test_rank_recommendations_qualifies_exact_schedule_only_matches():
     # Any other criterion must still match on its own.
     assert _rank_program(f"{query} for swimmers", 3) is None
     assert _rank_program(f"{query} for 8 weeks", 3) is None
-    assert _rank_program(f"{query}, no barbell", 3) is None
+    for limit in ("available_equipment", "excluded_equipment", "excluded_exercises"):
+        assert _rank_program(query, 3, **{limit: ("barbell",)}) is None
     assert _rank_program(f'{query} like "Workout"', 3) is None
     assert _rank_program(query, 3, goal="swimming") is None
     assert _rank_program(query, 3, constraints="bad knee") is None

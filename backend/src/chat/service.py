@@ -6,11 +6,11 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from collections.abc import Awaitable, Callable
-from typing import Any, ClassVar, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Literal, Optional
 from uuid import uuid4
 
 from langfuse import Langfuse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.chat.crud import (
@@ -32,8 +32,8 @@ from src.chat.llm_client import (
     ToolDefinition,
 )
 from src.chat.recommendations import (
+    RankedRecommendation,
     RecommendationFilters,
-    excluded_equipment,
     rank_recommendations,
 )
 from src.chat.schemas import (
@@ -70,11 +70,11 @@ from src.exercises.substitution_service import ExerciseSubstitutionService
 from src.exercises.crud import get_exercises_for_workout
 from src.exercises.set_display import format_set_summary
 from src.routine_programs.crud import (
-    get_public_program_equipment,
+    get_public_program_exercises,
     get_visible_programs_summary,
 )
 from src.routines.crud import (
-    get_public_routine_equipment,
+    get_public_routine_exercises,
     get_visible_routines_summary,
 )
 from src.routines.models import Routine
@@ -136,16 +136,64 @@ class ExerciseSubstitutionArgs(BaseModel):
 
 
 _RECOMMENDATION_PAGE_SIZE = 1000
+_RecommendationEquipment = Literal[
+    "band",
+    "barbell",
+    "bench",
+    "bodyweight",
+    "cable",
+    "dumbbell",
+    "ez bar",
+    "kettlebell",
+    "machine",
+    "pull-up bar",
+    "smith machine",
+]
+_ExcludableEquipment = Literal[_RecommendationEquipment, "gym"]
 
 
 class RoutineRecommendationArgs(BaseModel):
+    # A misplaced limit must fail the call instead of being dropped.
+    model_config = ConfigDict(
+        extra="forbid",
+        # Gemini tool declarations do not need this key.
+        json_schema_extra=lambda schema: schema.pop("additionalProperties", None),
+    )
+
     query: str = Field(..., min_length=1)
     goal: str | None = None
     experience_level: str | None = None
-    equipment: str | None = None
+    available_equipment: list[_RecommendationEquipment] = Field(
+        default_factory=list,
+        description=(
+            "Everything the user has, only when that limits what they can do. "
+            "Use ['bodyweight'] for no equipment. Leave empty for a full gym, a mere "
+            "preference, or when unknown."
+        ),
+    )
+    excluded_equipment: list[_ExcludableEquipment] = Field(
+        default_factory=list,
+        description=(
+            "Equipment or places the user cannot or will not use, e.g. 'gym' for "
+            "'I can't go to the gym'. Do not include equipment they said is fine."
+        ),
+    )
+    excluded_exercises: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Exercises, movements or training types to avoid, one per item, "
+            "e.g. ['squat', 'lunge', 'cardio']."
+        ),
+    )
     days_per_week: int | None = Field(default=None, ge=1, le=7)
     session_length_minutes: int | None = Field(default=None, ge=1, le=300)
-    constraints: str | None = None
+    constraints: str | None = Field(
+        default=None,
+        description=(
+            "Injuries or other limits the fields above cannot express, e.g. "
+            "'knee injury'. Leave empty if there are none."
+        ),
+    )
     limit: int = Field(default=3, ge=1, le=3)
 
 
@@ -771,12 +819,29 @@ class ChatService:
         offset = 0
         while True:
             page = await fetch_page(
-                self.session, None, offset=offset, limit=_RECOMMENDATION_PAGE_SIZE
+                self.session,
+                None,
+                offset=offset,
+                limit=_RECOMMENDATION_PAGE_SIZE,
+                # Users control the text of their own public items, so only
+                # admin-curated ones may reach another user's chat.
+                readonly_only=True,
             )
             summaries.update((summary["id"], summary) for summary in page)
             if len(page) < _RECOMMENDATION_PAGE_SIZE:
                 return list(summaries.values())
             offset += _RECOMMENDATION_PAGE_SIZE
+
+    @staticmethod
+    def _unverified_limits_note(ranked: list[RankedRecommendation]) -> str:
+        limits = sorted({limit for item in ranked for limit in item.unverified})
+        if not limits:
+            return ""
+        return (
+            f" NOT VERIFIED against the user's stated limits: {', '.join(limits)}. "
+            "Tell the user this was not checked, do not claim these fit, and offer a "
+            "custom routine."
+        )
 
     @staticmethod
     def _recommendation_filters_from_args(
@@ -786,7 +851,9 @@ class ChatService:
             query=args.query,
             goal=args.goal,
             experience_level=args.experience_level,
-            equipment=args.equipment,
+            available_equipment=tuple(args.available_equipment),
+            excluded_equipment=tuple(args.excluded_equipment),
+            excluded_exercises=tuple(args.excluded_exercises),
             days_per_week=args.days_per_week,
             session_length_minutes=args.session_length_minutes,
             constraints=args.constraints,
@@ -808,10 +875,14 @@ class ChatService:
             summaries = await self._load_all_public_summaries(
                 get_visible_routines_summary
             )
-            if excluded_equipment(filters):
-                equipment = await get_public_routine_equipment(self.session)
+            if (
+                filters.available_equipment
+                or filters.excluded_equipment
+                or filters.excluded_exercises
+            ):
+                exercises = await get_public_routine_exercises(self.session)
                 summaries = [
-                    {**summary, "equipment": equipment.get(summary["id"], [])}
+                    {**summary, "exercises": exercises.get(summary["id"], [])}
                     for summary in summaries
                 ]
             ranked = rank_recommendations(
@@ -829,7 +900,7 @@ class ChatService:
                     "user wants one."
                 )
 
-            if ranked[0].score >= 0.75:
+            if ranked[0].is_strong:
                 ranked = ranked[:1]
 
             self._existing_routines_generated_this_request = True
@@ -866,7 +937,7 @@ class ChatService:
                 f"{item.summary['name']} (id={item.summary['id']}, score={item.score:.2f})"
                 for item in ranked
             )
-            if ranked[0].score >= 0.75:
+            if ranked[0].is_strong:
                 return (
                     "GROUNDED ROUTINE RECOMMENDATION READY. Found a strong existing "
                     f"public routine match: {candidates}. Do not call "
@@ -876,6 +947,7 @@ class ChatService:
             return (
                 "GROUNDED ROUTINE RECOMMENDATIONS READY. Public routine candidates: "
                 f"{candidates}. Only recommend routines from this list."
+                f"{self._unverified_limits_note(ranked)}"
             )
         except Exception as exc:
             return f"Failed to recommend routines: {exc}"
@@ -897,10 +969,14 @@ class ChatService:
             summaries = await self._load_all_public_summaries(
                 get_visible_programs_summary
             )
-            if excluded_equipment(filters):
-                equipment = await get_public_program_equipment(self.session)
+            if (
+                filters.available_equipment
+                or filters.excluded_equipment
+                or filters.excluded_exercises
+            ):
+                exercises = await get_public_program_exercises(self.session)
                 summaries = [
-                    {**summary, "equipment": equipment.get(summary["id"], [])}
+                    {**summary, "exercises": exercises.get(summary["id"], [])}
                     for summary in summaries
                 ]
             ranked = rank_recommendations(
@@ -919,7 +995,7 @@ class ChatService:
                     "workout routine at a time if the user wants custom creation."
                 )
 
-            if ranked[0].score >= 0.75:
+            if ranked[0].is_strong:
                 ranked = ranked[:1]
 
             self._existing_routine_programs_generated_this_request = True
@@ -957,7 +1033,7 @@ class ChatService:
                 f"{item.summary['name']} (id={item.summary['id']}, score={item.score:.2f})"
                 for item in ranked
             )
-            if ranked[0].score >= 0.75:
+            if ranked[0].is_strong:
                 return (
                     "GROUNDED ROUTINE PROGRAM RECOMMENDATION READY. Found a strong "
                     f"existing public program match: {candidates}. Do not call "
@@ -967,6 +1043,7 @@ class ChatService:
             return (
                 "GROUNDED ROUTINE PROGRAM RECOMMENDATIONS READY. Public program "
                 f"candidates: {candidates}. Only recommend programs from this list."
+                f"{self._unverified_limits_note(ranked)}"
             )
         except Exception as exc:
             return f"Failed to recommend routine programs: {exc}"
@@ -1443,9 +1520,9 @@ class ChatService:
                 description=(
                     "Use this tool when the user asks to recommend, suggest, find, "
                     "show, or choose a routine/template from the library. Pass user "
-                    "intent fields such as goal, experience_level, equipment, "
-                    "session_length_minutes, days_per_week, and constraints when "
-                    "available. Keep exclusions as stated, e.g. 'no barbell'. "
+                    "intent fields such as goal, experience_level, "
+                    "session_length_minutes and days_per_week when "
+                    "available, and every equipment, exercise or injury limit. "
                     "Do not pass internal IDs. The tool returns only "
                     "grounded public routine matches; do not invent routine names."
                 ),
@@ -1457,8 +1534,8 @@ class ChatService:
                 description=(
                     "Use this tool when the user asks for a multi-day routine "
                     "program, split, weekly plan, or ordered routine collection from "
-                    "the library. Pass days_per_week when provided. Keep exclusions "
-                    "as stated, e.g. 'no barbell'. Do not pass "
+                    "the library. Pass days_per_week when provided, and "
+                    "every equipment, exercise or injury limit. Do not pass "
                     "internal IDs. The tool returns only grounded public program "
                     "matches; do not invent program names."
                 ),
@@ -1505,6 +1582,8 @@ Routine creation policy:
 - If the user asks to recommend, suggest, find, show, choose, or asks what routine they should use, call recommend_existing_routines or recommend_existing_routine_programs before discussing specific library items.
 - For multi-day splits, weekly plans, or programs, call recommend_existing_routine_programs before falling back to single-routine creation limits.
 - If a strong existing routine or program match is returned, explain why it fits and do not call create_personalized_routine.
+- If a recommendation result lists limits that were NOT VERIFIED, tell the user they were not checked, never say the item is safe or suitable for them, and offer a custom routine.
+- Pass every limit the user stated to the recommendation tools: available_equipment, excluded_equipment, excluded_exercises, or constraints for anything else such as injuries. Keep only what the user wants in query.
 - If no suitable existing routine or program is found, ask one short follow-up or offer custom creation; do not call create_personalized_routine unless the user explicitly agrees.
 - If the user wants general programming advice only, respond in prose and do not call create_personalized_routine.
 - When the user asks for exercise alternatives, substitutions, or swaps for a specific exercise, call recommend_exercise_substitutions.
