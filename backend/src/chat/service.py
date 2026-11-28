@@ -5,6 +5,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar, Dict, List, Optional
 from uuid import uuid4
 
@@ -122,6 +123,9 @@ class ExerciseSubstitutionArgs(BaseModel):
         if self.exercise_name is None and self.exercise_type_id is None:
             raise ValueError("exercise_name or exercise_type_id is required")
         return self
+
+
+_RECOMMENDATION_PAGE_SIZE = 1000
 
 
 class RoutineRecommendationArgs(BaseModel):
@@ -751,6 +755,23 @@ class ChatService:
             ],
         )
 
+    async def _load_all_public_summaries(
+        self, fetch_page: Callable[..., Awaitable[list[dict[str, Any]]]]
+    ) -> list[dict[str, Any]]:
+        # shortcut: ranks the whole public library in memory, filter in SQL once
+        # it outgrows a few pages.
+        # Keyed by id because rows added between pages shift the offset.
+        summaries: dict[int, dict[str, Any]] = {}
+        offset = 0
+        while True:
+            page = await fetch_page(
+                self.session, None, offset=offset, limit=_RECOMMENDATION_PAGE_SIZE
+            )
+            summaries.update((summary["id"], summary) for summary in page)
+            if len(page) < _RECOMMENDATION_PAGE_SIZE:
+                return list(summaries.values())
+            offset += _RECOMMENDATION_PAGE_SIZE
+
     @staticmethod
     def _recommendation_filters_from_args(
         args: RoutineRecommendationArgs,
@@ -777,11 +798,8 @@ class ChatService:
             if not self.session:
                 return "Failed to recommend routines: no database session available."
 
-            summaries = await get_visible_routines_summary(
-                self.session,
-                None,
-                limit=100,
-                order_by="timesUsed",
+            summaries = await self._load_all_public_summaries(
+                get_visible_routines_summary
             )
             ranked = rank_recommendations(
                 summaries,
@@ -862,11 +880,8 @@ class ChatService:
             if not self.session:
                 return "Failed to recommend routine programs: no database session available."
 
-            summaries = await get_visible_programs_summary(
-                self.session,
-                None,
-                limit=100,
-                order_by="timesUsed",
+            summaries = await self._load_all_public_summaries(
+                get_visible_programs_summary
             )
             ranked = rank_recommendations(
                 summaries,

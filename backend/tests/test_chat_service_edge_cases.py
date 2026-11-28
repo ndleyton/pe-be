@@ -254,10 +254,7 @@ async def test_recommend_existing_routines_emits_grounded_event(
         ],
     }
     mock_get_summaries.assert_awaited_once_with(
-        chat_service_with_db.session,
-        None,
-        limit=100,
-        order_by="timesUsed",
+        chat_service_with_db.session, None, offset=0, limit=1000
     )
 
 
@@ -344,6 +341,51 @@ def test_rank_recommendations_keeps_precise_score_for_gating():
 
     assert ranked[0].score == pytest.approx(12.5 / 16)
     assert ranked[0].score > 0.78
+
+
+@pytest.mark.asyncio
+@patch("src.chat.service._RECOMMENDATION_PAGE_SIZE", 2)
+@pytest.mark.parametrize(
+    ("fetcher", "method"),
+    [
+        ("get_visible_routines_summary", "_recommend_existing_routines"),
+        ("get_visible_programs_summary", "_recommend_existing_routine_programs"),
+    ],
+)
+@pytest.mark.parametrize("library_size", [4, 5])
+async def test_recommendations_rank_matches_beyond_the_first_page(
+    fetcher, method, library_size, chat_service_with_db
+):
+    library = [
+        {
+            "id": item_id,
+            # Page 1 already has enough weak matches to fill the limit.
+            "name": "Leg Day",
+            "description": None,
+            "visibility": "public",
+            "is_readonly": False,
+            "times_used": 0,
+        }
+        for item_id in range(1, library_size + 1)
+    ]
+    library[-1] = {
+        **library[-1],
+        "name": "Beginner Leg Strength",
+        "category": "Beginner",
+    }
+
+    async def fetch_page(_session, user_id, *, offset, limit):
+        assert user_id is None
+        return library[offset : offset + limit]
+
+    with patch(f"src.chat.service.{fetcher}", side_effect=fetch_page) as fetch:
+        result = await getattr(chat_service_with_db, method)(
+            query="beginner leg strength", limit=1
+        )
+
+    assert "Found a strong existing" in result
+    assert f"id={library_size}," in result
+    assert fetch.await_count == 3
 
 
 def _rank_routine(name, query, days_per_week=None, **overrides):
