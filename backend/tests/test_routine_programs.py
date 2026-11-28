@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.chat.service import ChatService
 from src.core.errors import DomainValidationError
 from src.exercises.models import ExerciseType, IntensityUnit
 from src.main import app
@@ -755,3 +756,102 @@ def test_program_integrity_error_mapping_branches():
         IntegrityError("statement", {}, OrigWithConstraint())
     )
     assert unknown_error is None
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_chat_recommendations_use_weekly_frequency_and_stored_equipment(
+    db_session: AsyncSession,
+):
+    workout_type, intensity_unit, barbell = await _seed_reference_data(db_session)
+    barbell.equipment = "Barbell"
+    dumbbell = ExerciseType(
+        name="Plain Press",
+        description="Used by recommendation tests",
+        equipment="Dumbbell",
+        default_intensity_unit=intensity_unit.id,
+    )
+    db_session.add(dumbbell)
+    owner = await _seed_user(db_session, "chat-recommendations@example.com")
+
+    routines = {}
+    for name, exercise_type in (("Strength A", barbell), ("Strength B", dumbbell)):
+        routines[name] = await _seed_routine(
+            db_session,
+            owner=owner,
+            workout_type=workout_type,
+            intensity_unit=intensity_unit,
+            exercise_type=exercise_type,
+            name=name,
+            visibility=Routine.RoutineVisibility.public,
+        )
+
+    async def seed_program(name, weeks, routine):
+        program = RoutineProgram(
+            name=name,
+            creator_id=owner.id,
+            visibility=RoutineProgram.ProgramVisibility.public,
+            is_readonly=True,
+        )
+        db_session.add(program)
+        await db_session.flush()
+        db_session.add_all(
+            RoutineProgramDay(
+                program_id=program.id,
+                routine_id=routine.id,
+                day_label="Session",
+                sort_order=order,
+                week_number=week,
+            )
+            for order, week in enumerate(weeks)
+        )
+
+    for name, weeks, routine in (
+        ("Two Weeks", [1, 1, 1, 2, 2, 2], "Strength A"),
+        ("One Week", [1, 1, 1], "Strength B"),
+        ("Unnumbered", [None] * 3, "Strength B"),
+        ("Uneven", [1, 1, 1, 2, 2], "Strength B"),
+        ("Partly Numbered", [1, 1, 1, None, None, None], "Strength B"),
+        ("Six Days", [1] * 6, "Strength B"),
+        ("Empty", [], "Strength B"),
+        ("Strength Power Days", [1, 1, 1], "Strength A"),
+        ("Strength Dumbbell Days", [1, 1, 1], "Strength B"),
+    ):
+        await seed_program(name, weeks, routines[routine])
+    await db_session.commit()
+
+    summaries = await program_crud.get_visible_programs_summary(db_session, None)
+    frequencies = {item["name"]: item["weekly_frequency"] for item in summaries}
+    assert frequencies["Two Weeks"] == 3
+    assert frequencies["One Week"] == 3
+    assert frequencies["Unnumbered"] == 3
+    assert frequencies["Uneven"] is None
+    assert frequencies["Partly Numbered"] is None
+    assert frequencies["Six Days"] == 6
+    assert frequencies["Empty"] is None
+
+    async def recommended(method, **kwargs):
+        service = ChatService(user_id=owner.id, session=db_session)
+        await getattr(service, method)(**kwargs)
+        return {
+            item.name
+            for event in service._pending_chat_events
+            for item in event.recommendations
+        }
+
+    query = "strength with no barbell"
+    assert await recommended("_recommend_existing_routines", query=query) == {
+        "Strength B"
+    }
+    assert await recommended(
+        "_recommend_existing_routine_programs", query=query, days_per_week=3
+    ) == {"Strength Dumbbell Days"}
+    for program in summaries:
+        if program["name"] != "Two Weeks":
+            await db_session.delete(await db_session.get(RoutineProgram, program["id"]))
+    await db_session.commit()
+    assert await recommended(
+        "_recommend_existing_routine_programs",
+        query="Recommend a program for 3 days per week",
+        days_per_week=3,
+    ) == {"Two Weeks"}

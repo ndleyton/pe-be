@@ -31,7 +31,11 @@ from src.chat.llm_client import (
     LLMClient,
     ToolDefinition,
 )
-from src.chat.recommendations import RecommendationFilters, rank_recommendations
+from src.chat.recommendations import (
+    RecommendationFilters,
+    excluded_equipment,
+    rank_recommendations,
+)
 from src.chat.schemas import (
     ChatExerciseSubstitutionItem,
     ChatExerciseSubstitutionSource,
@@ -65,8 +69,14 @@ from src.exercises.intensity_units import (
 from src.exercises.substitution_service import ExerciseSubstitutionService
 from src.exercises.crud import get_exercises_for_workout
 from src.exercises.set_display import format_set_summary
-from src.routine_programs.crud import get_visible_programs_summary
-from src.routines.crud import get_visible_routines_summary
+from src.routine_programs.crud import (
+    get_public_program_equipment,
+    get_visible_programs_summary,
+)
+from src.routines.crud import (
+    get_public_routine_equipment,
+    get_visible_routines_summary,
+)
 from src.routines.models import Routine
 from src.routines.schemas import (
     AdminRoutineCreate,
@@ -794,12 +804,19 @@ class ChatService:
             if not self.session:
                 return "Failed to recommend routines: no database session available."
 
+            filters = self._recommendation_filters_from_args(args)
             summaries = await self._load_all_public_summaries(
                 get_visible_routines_summary
             )
+            if excluded_equipment(filters):
+                equipment = await get_public_routine_equipment(self.session)
+                summaries = [
+                    {**summary, "equipment": equipment.get(summary["id"], [])}
+                    for summary in summaries
+                ]
             ranked = rank_recommendations(
                 summaries,
-                self._recommendation_filters_from_args(args),
+                filters,
                 preview_key="exercise_names_preview",
                 limit=args.limit,
             )
@@ -876,12 +893,19 @@ class ChatService:
             if not self.session:
                 return "Failed to recommend routine programs: no database session available."
 
+            filters = self._recommendation_filters_from_args(args)
             summaries = await self._load_all_public_summaries(
                 get_visible_programs_summary
             )
+            if excluded_equipment(filters):
+                equipment = await get_public_program_equipment(self.session)
+                summaries = [
+                    {**summary, "equipment": equipment.get(summary["id"], [])}
+                    for summary in summaries
+                ]
             ranked = rank_recommendations(
                 summaries,
-                self._recommendation_filters_from_args(args),
+                filters,
                 preview_key="day_labels_preview",
                 limit=args.limit,
                 is_program=True,
@@ -1421,7 +1445,8 @@ class ChatService:
                     "show, or choose a routine/template from the library. Pass user "
                     "intent fields such as goal, experience_level, equipment, "
                     "session_length_minutes, days_per_week, and constraints when "
-                    "available. Do not pass internal IDs. The tool returns only "
+                    "available. Keep exclusions as stated, e.g. 'no barbell'. "
+                    "Do not pass internal IDs. The tool returns only "
                     "grounded public routine matches; do not invent routine names."
                 ),
             ),
@@ -1432,7 +1457,8 @@ class ChatService:
                 description=(
                     "Use this tool when the user asks for a multi-day routine "
                     "program, split, weekly plan, or ordered routine collection from "
-                    "the library. Pass days_per_week when provided. Do not pass "
+                    "the library. Pass days_per_week when provided. Keep exclusions "
+                    "as stated, e.g. 'no barbell'. Do not pass "
                     "internal IDs. The tool returns only grounded public program "
                     "matches; do not invent program names."
                 ),

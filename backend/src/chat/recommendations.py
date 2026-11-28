@@ -2,7 +2,10 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from src.exercises.substitution_service import ExerciseSubstitutionService
 
+
+_MIN_SCORE = 0.45
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _QUOTED_RE = re.compile(r'["“]([^"“”]+)["”]')
 # Filler and generic request words that would otherwise count as name/description matches.
@@ -46,6 +49,46 @@ _EQUIPMENT_PHRASES = {
     "gym": ("gym", "commercial gym", "full gym"),
 }
 
+_EXCLUDABLE_EQUIPMENT = {
+    **ExerciseSubstitutionService.KNOWN_EQUIPMENT_KEYWORDS,
+    "bodyweight": {"bodyweight", "body weight", "bw", "calisthenics"},
+    "gym": {"gym", "gyms"},
+}
+_EXCLUDABLE_TERM = "|".join(
+    sorted(
+        {
+            re.escape(term.replace("-", " "))
+            for phrases in (
+                _EXCLUDABLE_EQUIPMENT,
+                _SPLIT_PHRASES,
+                _GOAL_PHRASES,
+                _EQUIPMENT_PHRASES,
+            )
+            for terms in phrases.values()
+            for term in terms
+        },
+        key=len,
+        reverse=True,
+    )
+)
+_EXCLUSION_RE = re.compile(
+    # "no barbell", "don't have access to a barbell", "without any machines"
+    r"\b(?:no|not|non|without|avoid|avoiding|exclude|excluding|except|never|cant|"
+    r"cannot|dont|doesnt|wont|skip|lack|lacking)\s+"
+    r"(?:(?:have|has|having|use|using|want|need|like|do|doing|own|include|including|"
+    r"require|requires|requiring|involve|involving|access|to|for|any|a|an|the|my)\s+)*"
+    rf"(?:{_EXCLUDABLE_TERM})\b"
+    # "... or machines", "..., machines, or cables", "... and machines"
+    rf"(?:(?:\s*,\s*(?:{_EXCLUDABLE_TERM})\b)*(?:\s*,?\s+(?:or|nor|and)\s+|\s*/\s*)"
+    rf"(?:(?:any|a|an|the)\s+)?(?:{_EXCLUDABLE_TERM})\b(?!\s+only\b))*"
+    # "barbell-free"
+    rf"|\b(?:{_EXCLUDABLE_TERM})\s+free\b(?!\s+weights?\b)"
+)
+_SCHEDULE_WORDS = frozenset(
+    "one two three four five six seven times weekly schedule split train training "
+    "session sessions that is have has do exactly".split()
+)
+
 
 @dataclass(frozen=True)
 class RecommendationFilters:
@@ -87,6 +130,56 @@ def _detect_features(text: str, phrase_map: dict[str, tuple[str, ...]]) -> set[s
     }
 
 
+def _split_exclusions(text: str | None) -> tuple[str, str]:
+    """Return the text without its exclusions, and the exclusions themselves."""
+    cleaned = re.sub(r"['’]", "", (text or "").casefold())
+    cleaned = re.sub(r"[-\s]+", " ", cleaned)
+    excluded = " ".join(match.group() for match in _EXCLUSION_RE.finditer(cleaned))
+    return _EXCLUSION_RE.sub(" ", cleaned), excluded
+
+
+def excluded_equipment(filters: RecommendationFilters) -> set[str]:
+    return {
+        equipment
+        for text in (
+            filters.query,
+            filters.goal,
+            filters.equipment,
+            filters.constraints,
+        )
+        for equipment in _detect_features(
+            _split_exclusions(text)[1], _EXCLUDABLE_EQUIPMENT
+        )
+    }
+
+
+def _has_excluded_equipment(
+    summary: dict[str, Any], preview_key: str, excluded: set[str]
+) -> bool:
+    # Candidates may describe what they leave out ("no barbell needed").
+    texts = [_candidate_text(summary, preview_key), *summary.get("equipment", [])]
+    return any(
+        _detect_features(_split_exclusions(text)[0], _EXCLUDABLE_EQUIPMENT) & excluded
+        for text in texts
+    )
+
+
+def _only_asks_for_frequency(filters: RecommendationFilters) -> bool:
+    days = filters.days_per_week
+    if days is None or any(
+        (
+            filters.goal,
+            filters.experience_level,
+            filters.equipment,
+            filters.constraints,
+            filters.session_length_minutes,
+            _QUOTED_RE.search(filters.query),
+        )
+    ):
+        return False
+    return not _tokens(filters.query) - _SCHEDULE_WORDS - {str(days), f"{days}x"}
+
+
 def _candidate_text(summary: dict[str, Any], preview_key: str) -> str:
     preview = " ".join(str(item) for item in summary.get(preview_key, []) or [])
     return " ".join(
@@ -110,14 +203,19 @@ def _score_candidate(
     preview_key: str,
     is_program: bool,
 ) -> RankedRecommendation:
+    query, _ = _split_exclusions(filters.query)
+    goal, _ = _split_exclusions(filters.goal)
+    experience_level, _ = _split_exclusions(filters.experience_level)
+    equipment, _ = _split_exclusions(filters.equipment)
+    constraints, _ = _split_exclusions(filters.constraints)
     query_text = " ".join(
         str(part)
         for part in (
-            filters.query,
-            filters.goal,
-            filters.experience_level,
-            filters.equipment,
-            filters.constraints,
+            query,
+            goal,
+            experience_level,
+            equipment,
+            constraints,
             f"{filters.days_per_week} day" if filters.days_per_week else None,
             (
                 f"{filters.session_length_minutes} minute"
@@ -150,9 +248,7 @@ def _score_candidate(
         name_words = {token for token in name_tokens if not token.isdigit()}
         if name_words and name_words <= name_overlap:
             name_score = max(name_score, 6.0)
-        if name_quoted or (
-            " " in name and _contains_any(_normalize(filters.query), (name,))
-        ):
+        if name_quoted or (" " in name and _contains_any(_normalize(query), (name,))):
             name_score = 8.0
         raw_score += name_score
         reasons.append("name match")
@@ -162,7 +258,7 @@ def _score_candidate(
         raw_score += 3.0
         reasons.append("category match")
 
-    requested_source = _tokens(filters.query) & (author_tokens | source_tokens)
+    requested_source = _tokens(query) & (author_tokens | source_tokens)
     if requested_source:
         raw_score += 2.0
         reasons.append("source match")
@@ -187,7 +283,9 @@ def _score_candidate(
     times_used = int(summary.get("times_used") or 0)
     raw_score += min(1.0, times_used / 20)
 
-    candidate_normalized = _normalize(_candidate_text(summary, preview_key))
+    candidate_normalized = _normalize(
+        _split_exclusions(_candidate_text(summary, preview_key))[0]
+    )
     query_features = (
         _detect_features(query_text, _SPLIT_PHRASES)
         | _detect_features(query_text, _GOAL_PHRASES)
@@ -203,28 +301,26 @@ def _score_candidate(
         raw_score += min(6.0, 2.0 * len(feature_matches))
         reasons.append("matches " + ", ".join(sorted(feature_matches)[:3]) + " intent")
 
-    equipment_features = _detect_features(filters.equipment or "", _EQUIPMENT_PHRASES)
+    equipment_features = _detect_features(equipment, _EQUIPMENT_PHRASES)
     if equipment_features and not (equipment_features & candidate_features):
         raw_score -= 3.0
 
     goal_features = _detect_features(
-        " ".join(
-            part
-            for part in (filters.goal or "", filters.experience_level or "")
-            if part
-        ),
+        f"{goal} {experience_level}",
         _GOAL_PHRASES,
     )
     if goal_features and not (goal_features & candidate_features):
         raw_score -= 3.0
 
+    frequency_matches = False
     if is_program and filters.days_per_week is not None:
-        day_count = int(summary.get("day_count") or 0)
-        if day_count == filters.days_per_week:
+        weekly_frequency = int(summary.get("weekly_frequency") or 0)
+        frequency_matches = weekly_frequency == filters.days_per_week
+        if frequency_matches:
             raw_score += 4.0
-            reasons.append(f"{day_count}-day match")
-        elif day_count:
-            raw_score -= min(3.0, abs(day_count - filters.days_per_week))
+            reasons.append(f"{weekly_frequency}-day match")
+        elif weekly_frequency:
+            raw_score -= min(3.0, abs(weekly_frequency - filters.days_per_week))
 
     if filters.session_length_minutes is not None:
         session = filters.session_length_minutes
@@ -240,6 +336,8 @@ def _score_candidate(
             raw_score -= 1.0
 
     score = max(0.0, min(1.0, raw_score / 16.0))
+    if frequency_matches and _only_asks_for_frequency(filters):
+        score = max(score, _MIN_SCORE)
     if not reasons:
         reasons.append("closest public library match")
 
@@ -258,6 +356,7 @@ def rank_recommendations(
     limit: int,
     is_program: bool = False,
 ) -> list[RankedRecommendation]:
+    excluded = excluded_equipment(filters)
     ranked = [
         _score_candidate(
             summary,
@@ -266,6 +365,7 @@ def rank_recommendations(
             is_program=is_program,
         )
         for summary in summaries
+        if not (excluded and _has_excluded_equipment(summary, preview_key, excluded))
     ]
     ranked.sort(
         key=lambda item: (
@@ -275,4 +375,4 @@ def rank_recommendations(
         ),
         reverse=True,
     )
-    return [item for item in ranked if item.score >= 0.45][:limit]
+    return [item for item in ranked if item.score >= _MIN_SCORE][:limit]

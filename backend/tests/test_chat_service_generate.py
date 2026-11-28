@@ -555,6 +555,7 @@ async def test_generate_response_returns_routine_program_recommendation_event(
             "category": "Beginner",
             "times_used": 10,
             "day_count": 3,
+            "weekly_frequency": 3,
             "routine_count": 3,
             "day_labels_preview": ["Day A", "Day B", "Day C"],
         }

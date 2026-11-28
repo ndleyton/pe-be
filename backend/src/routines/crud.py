@@ -321,6 +321,21 @@ async def get_visible_routines_summary(
         return summary_list
 
 
+async def get_public_routine_equipment(session: AsyncSession) -> dict[int, list[str]]:
+    """Equipment and name of every exercise in each public routine."""
+    result = await session.execute(
+        select(ExerciseTemplate.routine_id, ExerciseType.equipment, ExerciseType.name)
+        .join(Routine, ExerciseTemplate.routine_id == Routine.id)
+        .join(ExerciseType, ExerciseTemplate.exercise_type_id == ExerciseType.id)
+        .where(Routine.visibility == Routine.RoutineVisibility.public)
+        .distinct()
+    )
+    equipment: dict[int, list[str]] = {}
+    for routine_id, *labels in result.all():
+        equipment.setdefault(routine_id, []).extend(filter(None, labels))
+    return equipment
+
+
 async def create_routine(
     session: AsyncSession, routine_data: RoutineCreate, user_id: int
 ) -> Routine:

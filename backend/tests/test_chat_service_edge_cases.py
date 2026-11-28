@@ -1,7 +1,11 @@
 import pytest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch, MagicMock
-from src.chat.recommendations import RecommendationFilters, rank_recommendations
+from src.chat.recommendations import (
+    RecommendationFilters,
+    excluded_equipment,
+    rank_recommendations,
+)
 from src.chat.service import ChatService, PersonalizedRoutineSetArgs
 from datetime import date, datetime, timezone
 
@@ -409,6 +413,88 @@ def _rank_routine(name, query, days_per_week=None, **overrides):
     return ranked[0].score if ranked else None
 
 
+@pytest.mark.parametrize(
+    ("query", "excluded"),
+    [
+        ("strength routine with no barbell", {"barbell"}),
+        ("strength, I don't have access to a barbell", {"barbell"}),
+        ("strength, I don’t want to use barbells", {"barbell"}),
+        ("barbell-free strength", {"barbell"}),
+        ("strength without barbells or machines", {"barbell", "machine"}),
+        ("no barbell, machine, or cable", {"barbell", "machine", "cable"}),
+        ("no barbell/machine", {"barbell", "machine"}),
+        ("no barbell, dumbbells only", {"barbell"}),
+        ("no barbell and dumbbells only", {"barbell"}),
+        ("strength with no pull-up bar", {"pull-up bar"}),
+        ("not only barbell strength", set()),
+        ("barbell strength", set()),
+        ("barbell free weights", set()),
+        ("home strength", set()),
+    ],
+)
+def test_excluded_equipment(query, excluded):
+    assert excluded_equipment(RecommendationFilters(query=query)) == excluded
+    assert (
+        excluded_equipment(RecommendationFilters(query="strength", constraints=query))
+        == excluded
+    )
+
+
+def test_rank_recommendations_rejects_excluded_equipment():
+    query = "strength routine with no barbell"
+    popular = {"is_readonly": True, "times_used": 20}
+
+    assert _rank_routine("Barbell Strength", "barbell strength", **popular)
+    assert _rank_routine("Barbell Strength", query, **popular) is None
+    assert _rank_routine("Strength", query, equipment=["Barbell"], **popular) is None
+    assert _rank_routine("Strength", query, equipment=["Dumbbell"], **popular)
+    assert _rank_routine("Strength", query, description="No barbell needed.", **popular)
+    # Excluded terms earn no points: both queries score the same.
+    assert _rank_routine("Strength", query, **popular) == _rank_routine(
+        "Strength", "strength routine", **popular
+    )
+    assert _rank_routine("Cardio", "no cardio", **popular) is None
+
+
+def _rank_program(query, weekly_frequency, days_per_week=3, **filters):
+    ranked = rank_recommendations(
+        [
+            {
+                "id": 7,
+                "name": "Foundation",
+                "visibility": "public",
+                "is_readonly": True,
+                "times_used": 20,
+                "weekly_frequency": weekly_frequency,
+            }
+        ],
+        RecommendationFilters(query=query, days_per_week=days_per_week, **filters),
+        preview_key="day_labels_preview",
+        limit=3,
+        is_program=True,
+    )
+    return ranked[0].score if ranked else None
+
+
+def test_rank_recommendations_qualifies_exact_schedule_only_matches():
+    for query in (
+        "Recommend a program for 3 days per week",
+        "a three day split",
+        "3x weekly please",
+    ):
+        assert _rank_program(query, 3) == 0.45
+        assert _rank_program(query, 4) is None
+        assert _rank_program(query, None) is None
+    query = "Recommend a program for 3 days per week"
+    # Any other criterion must still match on its own.
+    assert _rank_program(f"{query} for swimmers", 3) is None
+    assert _rank_program(f"{query} for 8 weeks", 3) is None
+    assert _rank_program(f"{query}, no barbell", 3) is None
+    assert _rank_program(f'{query} like "Workout"', 3) is None
+    assert _rank_program(query, 3, goal="swimming") is None
+    assert _rank_program(query, 3, constraints="bad knee") is None
+
+
 @pytest.mark.parametrize("name", ["Workout A", "Workout"])
 def test_rank_recommendations_matches_quoted_filler_names(name):
     for query in (f'recommend "{name}"', f"recommend “{name}”"):
@@ -475,6 +561,7 @@ async def test_recommend_existing_routine_programs_emits_grounded_event(
             "source_label": "Library",
             "times_used": 9,
             "day_count": 4,
+            "weekly_frequency": 4,
             "routine_count": 4,
             "day_labels_preview": ["Upper 1", "Lower 1", "Upper 2", "Lower 2"],
         }
@@ -510,6 +597,7 @@ async def test_recommend_existing_routine_programs_is_idempotent_per_request(
             "source_label": "Library",
             "times_used": 9,
             "day_count": 4,
+            "weekly_frequency": 4,
             "routine_count": 4,
             "day_labels_preview": ["Upper 1", "Lower 1", "Upper 2", "Lower 2"],
         }
