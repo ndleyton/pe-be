@@ -30,30 +30,15 @@ jobs:
 
     - name: Create Release
       id: create_release
-      uses: actions/create-release@v1
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: ${{ github.ref }}
-        release_name: Release ${{ steps.get_version.outputs.version }}
-        body: |
-          ## Changes in ${{ steps.get_version.outputs.version }}
-
-          ### 🚀 Features
-          - List new features here
-
-          ### 🐛 Bug Fixes
-          - List bug fixes here
-
-          ### 🔧 Improvements
-          - List improvements here
-
-          ### 📚 Documentation
-          - List documentation updates here
-
-          **Full Changelog**: https://github.com/${{ github.repository }}/compare/v1.0.0...${{ steps.get_version.outputs.version }}
-        draft: false
-        prerelease: false
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        upload_url=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+          -f tag_name="$GITHUB_REF_NAME" \
+          -f name="Release $GITHUB_REF_NAME" \
+          -F generate_release_notes=true \
+          --jq .upload_url)
+        echo "upload_url=$upload_url" >> "$GITHUB_OUTPUT"
 
   build-and-release:
     runs-on: ${{ fromJSON(vars.HEAVY_RUNNER_LABELS_JSON != '' && vars.HEAVY_RUNNER_LABELS_JSON || '["ubuntu-latest"]') }}
