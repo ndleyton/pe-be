@@ -409,6 +409,15 @@ def _rank_routine(name, query, days_per_week=None, **overrides):
     return ranked[0].score if ranked else None
 
 
+@pytest.mark.parametrize("name", ["Workout A", "Workout"])
+def test_rank_recommendations_matches_quoted_filler_names(name):
+    for query in (f'recommend "{name}"', f"recommend “{name}”"):
+        assert _rank_routine(name, query) == pytest.approx(8.5 / 16)
+    assert _rank_routine(name, f"recommend {name}") is None
+    assert _rank_routine(name, 'recommend "Workout B"') is None
+    assert _rank_routine("", 'recommend "!"') is None
+
+
 def test_rank_recommendations_ignores_filler_words_in_name_matches():
     assert (
         _rank_routine("My Routine for the Day", "recommend a routine for the day")

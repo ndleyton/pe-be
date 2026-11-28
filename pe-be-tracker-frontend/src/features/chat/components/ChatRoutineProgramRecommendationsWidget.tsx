@@ -3,9 +3,7 @@ import { CalendarDays } from "lucide-react";
 import { Button } from "@/shared/components/ui/button";
 import { NAV_PATHS } from "@/shared/navigation/constants";
 import { RoutineProgramRecommendedEvent } from "../types";
-
-const formatCount = (count: number, singular: string) =>
-  `${count} ${singular}${count === 1 ? "" : "s"}`;
+import { formatCount } from "../lib/formatCount";
 
 export const ChatRoutineProgramRecommendationsWidget = ({
   event,

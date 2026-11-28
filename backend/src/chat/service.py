@@ -139,10 +139,6 @@ class RoutineRecommendationArgs(BaseModel):
     limit: int = Field(default=3, ge=1, le=3)
 
 
-class RoutineProgramRecommendationArgs(RoutineRecommendationArgs):
-    pass
-
-
 class PersonalizedRoutineSetArgs(BaseModel):
     reps: int | None = Field(default=None, ge=1)
     duration_seconds: int | None = Field(default=None, ge=1)
@@ -876,7 +872,7 @@ class ChatService:
             )
 
         try:
-            args = RoutineProgramRecommendationArgs(**kwargs)
+            args = RoutineRecommendationArgs(**kwargs)
             if not self.session:
                 return "Failed to recommend routine programs: no database session available."
 
@@ -1432,7 +1428,7 @@ class ChatService:
             ToolDefinition(
                 name="recommend_existing_routine_programs",
                 handler=self._recommend_existing_routine_programs,
-                args_model=RoutineProgramRecommendationArgs,
+                args_model=RoutineRecommendationArgs,
                 description=(
                     "Use this tool when the user asks for a multi-day routine "
                     "program, split, weekly plan, or ordered routine collection from "

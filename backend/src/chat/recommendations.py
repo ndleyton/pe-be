@@ -4,6 +4,7 @@ from typing import Any
 
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+_QUOTED_RE = re.compile(r'["“]([^"“”]+)["”]')
 # Filler and generic request words that would otherwise count as name/description matches.
 _STOPWORDS = frozenset(
     "a an the for to of and or in on at with my me i you your some any can could "
@@ -138,14 +139,20 @@ def _score_candidate(
     reasons: list[str] = []
 
     name_overlap = query_tokens & name_tokens
-    if name_overlap:
+    name = _normalize(summary.get("name"))
+    # Quoting a name is explicit, so it counts even when every word is filler.
+    name_quoted = bool(name) and name in {
+        _normalize(quoted) for quoted in _QUOTED_RE.findall(filters.query)
+    }
+    if name_overlap or name_quoted:
         name_score = min(8.0, 4.0 * len(name_overlap))
         # Filler is ignored, so short names like "Leg Day" need credit for full matches.
         name_words = {token for token in name_tokens if not token.isdigit()}
         if name_words and name_words <= name_overlap:
             name_score = max(name_score, 6.0)
-        name = _normalize(summary.get("name"))
-        if " " in name and _contains_any(_normalize(filters.query), (name,)):
+        if name_quoted or (
+            " " in name and _contains_any(_normalize(filters.query), (name,))
+        ):
             name_score = 8.0
         raw_score += name_score
         reasons.append("name match")
