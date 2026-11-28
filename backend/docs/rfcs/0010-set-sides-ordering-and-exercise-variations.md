@@ -1,6 +1,6 @@
 # RFC 0010: Set Sides, Ordering, and Exercise Variations
 
-- Status: Proposed
+- Status: Partially implemented (set sides, ordering and left/right creation)
 - Date: 2026-09-22
 - Owners: Backend / Frontend
 - Scope: Product experience, persistence alternatives, statistics, and implementation plan

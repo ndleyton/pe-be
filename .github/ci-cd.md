@@ -2,7 +2,7 @@
 
 This repository uses GitHub Actions for automated testing, packaging, and deployment support, and Dependabot for automated dependency updates.
 
-The deployment model is in transition after the migration from Render-hosted backend infrastructure to a Hetzner VPS. CI is active today, production VPS deployment is supported today through a manual GitHub Actions workflow, and fuller automatic deployment from `main` is an upcoming feature rather than the current state.
+Pull requests target `main`. Render deploys the frontend when changes merge to `main`; backend releases are started manually with `deploy-vps.yml` and use a blue-green swap on one VPS. Some workflows still list a `develop` trigger and contain placeholder deploy jobs, which deploy nothing.
 
 ## 🚀 Workflows Overview
 
@@ -27,7 +27,7 @@ The deployment model is in transition after the migration from Render-hosted bac
 **Triggers:** Manual dispatch only
 
 **Jobs:**
-- **Deploy to Production VPS**: Sync repo contents to the Hetzner VPS, write production env config, build containers, run Alembic migrations, restart services, and refresh `systemd` timers for recurring jobs
+- **Deploy to Production VPS**: Sync the repository, write production config, build the idle backend color, snapshot the database, run migrations, wait for readiness, switch Caddy, verify ingress, stop the old color, and refresh `systemd` timers
 
 ### 4. Frontend E2E (`e2e.yml`)
 **Triggers:** Pull requests to `main` or `develop` with frontend/backend changes, plus manual dispatch
@@ -80,34 +80,16 @@ Create these environments in GitHub Settings:
 
 ## 📝 Development Workflow
 
-### For Feature Development:
-1. Create feature branch from `develop`
-2. Make changes and push
-3. Create PR to `develop`
-4. CI runs validation and tests
-5. After approval, merge to `develop`
-6. Staging deployment remains a placeholder in GitHub Actions today
+### For changes and hotfixes:
+1. Create a short-lived branch from `main`
+2. Open a PR to `main`; CI runs validation and tests
+3. Rebase onto `origin/main`, then merge after checks pass
+4. Run `deploy-vps.yml` manually for backend changes; deploy additive backend changes before the frontend changes that need them
 
 ### Dependency Updates:
 1. Dependabot opens frontend and backend dependency PRs on the configured weekly schedule
 2. CI validates the update PRs like any other change
 3. Review and merge selectively
-
-### For Production Release:
-1. Create PR from `develop` to `main`
-2. CI runs full validation
-3. After approval, merge to `main`
-4. Production deployment is currently triggered manually through `deploy-vps.yml`
-5. Automatic deployment from `main` is an upcoming feature
-6. Tag release with `git tag v1.0.0` for formal releases and packaged artifacts
-
-### For Hotfixes:
-1. Create hotfix branch from `main`
-2. Make critical fixes
-3. Create PR to `main`
-4. After approval, merge
-5. Run the VPS deployment workflow manually if production rollout is needed immediately
-6. Tag if you want a formal release artifact
 
 ## 🧪 Testing Strategy
 
@@ -129,21 +111,18 @@ Create these environments in GitHub Settings:
 
 ## 🚢 Deployment Strategy
 
-### Staging Environment
-- **State Today**: Not fully wired as a real environment in GitHub Actions
-- **Purpose**: Reserved for future pre-production validation
-- **Note**: Current frontend staging/production deploy jobs are placeholders
+There is no staging environment.
 
-### Production Environment
-- **State Today**: Production backend infrastructure runs on a Hetzner VPS
-- **Trigger Today**: Manual `workflow_dispatch` via `deploy-vps.yml`
-- **Upcoming**: Automatic production deployment from `main`
-- **Purpose**: Live application serving users
+### Production
+- **Backend**: Manual `workflow_dispatch` via `deploy-vps.yml` to a Hetzner VPS
+- **Frontend**: Render's Git integration, from `main`
+- **Design**: [RFC 0011](../backend/docs/rfcs/0011-zero-downtime-backend-deploys.md)
 
-### Rollback Strategy
-- Keep previous Docker images for quick rollback
-- Use GitHub Deployments API for tracking
-- Monitor deployment health post-release
+### Rollback
+- A build that never becomes ready fails the deploy before traffic moves
+- If ingress verification fails after the switch, the workflow points Caddy back to the previous color and verifies it
+- For a manual rollback, run `bash backend/deploy/blue-green.sh rollback` on the VPS, verify ingress, then run `bash backend/deploy/blue-green.sh stop-inactive`
+- Rolling back code does not reverse migrations, so migrations must work with both versions
 
 ## 📊 Monitoring and Notifications
 
@@ -166,27 +145,6 @@ Create these environments in GitHub Settings:
 - No hardcoded secrets in code
 - Environment-specific configuration
 - Minimal Docker image permissions
-
-## 📚 Adding Custom Deployment
-
-To add your specific deployment commands:
-
-1. **For the current production VPS flow**: Edit `deploy-vps.yml`
-2. **For future automated staging/production flows**: Edit the placeholder deploy steps in `frontend.yml`, `backend.yml`, or `release.yml`
-
-Example deployment methods:
-```yaml
-# AWS S3 + CloudFront (Frontend)
-- name: Deploy to S3
-  run: aws s3 sync ./dist s3://your-bucket --delete
-
-# Docker Registry + ECS (Backend)
-- name: Deploy to ECS
-  run: |
-    docker tag pe-be-backend:latest your-registry/pe-be-backend:latest
-    docker push your-registry/pe-be-backend:latest
-    aws ecs update-service --cluster your-cluster --service your-service
-```
 
 ## 🆘 Troubleshooting
 

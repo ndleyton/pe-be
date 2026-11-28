@@ -1,220 +1,140 @@
 # PersonalBestie
 
-PersonalBestie is a full-stack fitness tracker designed to help users log workouts, routines, and exercises, featuring a **local-first guest mode** and an **AI-powered coaching layer** built with server-side function calling.
+**An AI training coach in production: grounded tool calling, two MCP servers, and blue-green deploys on a single VPS.**
 
+Log a workout by hand or by telling the coach what you did. It answers from your own training history, and you can connect the AI assistant you already use.
+
+**[Try the app](https://app.personalbestie.com)** (guest mode, no account needed) · [AI layer](#ai-layer) · [Deployment](#deployment) · [Connect over MCP](docs/mcp.md) · [Design docs](backend/docs/rfcs/README.md)
+
+[![Backend CI](https://github.com/ndleyton/pe-be/actions/workflows/backend.yml/badge.svg?branch=main)](https://github.com/ndleyton/pe-be/actions/workflows/backend.yml)
+[![Frontend CI](https://github.com/ndleyton/pe-be/actions/workflows/frontend.yml/badge.svg?branch=main)](https://github.com/ndleyton/pe-be/actions/workflows/frontend.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat&logo=fastapi)](backend)
-[![React 19](https://img.shields.io/badge/Frontend-React_19-61DAFB?style=flat&logo=react)](pe-be-tracker-frontend)
-[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat&logo=python)](backend)
-[![pnpm](https://img.shields.io/badge/Package_Manager-pnpm-F69220?style=flat&logo=pnpm)](pe-be-tracker-frontend)
-[![Gemini](https://img.shields.io/badge/AI-Google_Gemini-4285F4?style=flat&logo=google)](backend/src/workouts/recap.py)
 
----
+<p align="center">
+  <img src="docs/images/chat.jpg" width="30%" alt="Chat coach logging a three-mile run and showing a Workout Logged card">
+  <img src="docs/images/finish-recap.jpg" width="30%" alt="AI recap citing a new barbell row personal record and 89 pulldown reps across 6 sets">
+  <img src="docs/images/finish-workout.jpg" width="30%" alt="Finished workout summary with a muscle map and sets per muscle group">
+</p>
+<p align="center"><sub>Logging by chat · recap built from logged sets · muscle summary</sub></p>
 
-## Key Features
+## Try it in 10 seconds
 
-*   **Local-First Guest Mode**: Instantly log workouts without an account. All data is persisted locally in the browser's IndexedDB and seamlessly synced to the database once you sign in.
-*   **AI Coaching and Recaps**: Undergoes automated post-workout analysis using Google Gemini to summarize performance, detect personal records (PRs), and provide evidence-based workout insights.
-*   **Server-Side Function Calling**: AI capabilities are validated and executed securely server-side using typed schemas and FastAPI-backed endpoints rather than ungrounded prompt generation.
-*   **Bring Your Own AI Assistant (MCP)**: Connect a compatible assistant to explore exercises, review your training history, create routines, and log workouts. Choose read-only or read-and-write access, and revoke it anytime.
-*   **Responsive UI**: Modern interface optimized for both desktop and mobile screens, built with Tailwind CSS v4 and React 19.
-
----
-
-## Connect Your AI Assistant (MCP)
-
-Your training history can inform conversations with the AI assistant you already use. PersonalBestie exposes two Model Context Protocol (MCP) servers over **Streamable HTTP**:
-
-| Server | URL | Access |
-| --- | --- | --- |
-| Exercise catalog | `https://app.personalbestie.com/api/mcp/catalog/` | Public, read-only exercise search, details, muscle taxonomy, and substitutions. |
-| Personal trainer | `https://app.personalbestie.com/api/mcp/trainer/` | Personal access token required for workout history, routines, workout logging, and recaps. |
-
-### Connect to your account
-
-1. Sign in to [PersonalBestie](https://app.personalbestie.com) and open **Personal Access Tokens / MCP** in your profile settings.
-2. Create a token with `trainer:read` to review your training. Include both `trainer:read` and `trainer:write` to create routines, log workouts, and generate recaps.
-3. Copy the token when it is shown; it is displayed only once.
-4. In an MCP client that supports Streamable HTTP and custom bearer authentication, add the trainer URL above and configure `Authorization: Bearer <your-token>`.
-
-Keep the trailing slash in the server URL. Revoke tokens from your profile settings whenever you want to remove access. The public catalog needs no token.
-
-Try asking your connected assistant:
-
-- “Review my recent workouts and summarize my progress.”
-- “Find an alternative to bench press using dumbbells.”
-- “Create a three-day routine based on my recent training.”
-
-### Run locally
-
-The normal FastAPI startup also mounts each MCP endpoint when `MCP_ENABLED` and its corresponding catalog or trainer setting are enabled:
-
-- Catalog: `http://localhost:8000/api/mcp/catalog/`
-- Trainer: `http://localhost:8000/api/mcp/trainer/`
-
-Use the backend setup below to configure the database and apply migrations. For a client that launches a local stdio process, run these from `backend/`:
+The exercise catalog is a public MCP server. No token needed:
 
 ```bash
-uv run python -m src.mcp.cli catalog
-PE_BE_USER_ID=<your-user-id> uv run python -m src.mcp.cli trainer
+curl -s https://app.personalbestie.com/api/mcp/catalog/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_exercises","arguments":{"query":"bench press","limit":2}}}'
 ```
 
-Trainer stdio is a trusted local mode: it grants access as the specified database user without a PAT. Use the authenticated HTTP endpoint for remote connections.
+To let your assistant review your training, create routines, or log workouts, see [Connect over MCP](docs/mcp.md).
 
-### Deploy on the VM
+## Architecture
 
-MCP runs inside the existing backend container. Set these values in `backend/.env.production` before rebuilding and recreating it:
+```mermaid
+flowchart LR
+    Browser["Browser<br/>React 19, guest data in IndexedDB"] --> Render["Render<br/>static site and /api proxy"]
+    Assistant["AI assistant<br/>MCP client"] --> Render
+    Render --> Caddy
 
-```dotenv
-MCP_ENABLED=true
-MCP_CATALOG_ENABLED=true
-MCP_TRAINER_ENABLED=true
-MCP_PUBLIC_BASE_URL=https://app.personalbestie.com/api/mcp
-MCP_ALLOWED_HOSTS=app.personalbestie.com,origin-api.personalbestie.com
-MCP_ALLOWED_ORIGINS=https://app.personalbestie.com
-MCP_ALLOW_TRUSTED_STDIO_USER=false
-MCP_PAT_PEPPER=<persistent-random-secret>
+    subgraph VPS["Single Hetzner VPS, Docker Compose"]
+        Caddy["Caddy<br/>TLS and rate limits"] -->|live color| Blue["FastAPI blue"]
+        Caddy -.->|standby color| Green["FastAPI green"]
+        Blue --> DB[("PostgreSQL 17")]
+        Green --> DB
+        Timers["systemd timers"] --> Jobs["One-off job containers"]
+        Jobs --> DB
+    end
+
+    Blue --> Gemini["Google Gemini"]
+    Blue --> Langfuse["Langfuse<br/>traces and prompts"]
 ```
 
-Generate the pepper once with `openssl rand -hex 32`. Keep it private and retain it across deployments; changing it invalidates existing tokens. Substitute your own domains when self-hosting. The public proxy must forward `/api/mcp/*` and the `Authorization` header to the backend.
+Either color can be live. Only one receives traffic, and the other is stopped after a verified deploy.
 
-The current `Deploy VPS` workflow rewrites `.env.production` without these MCP settings. Update its environment generation before using it to deploy MCP; manually added settings would otherwise be overwritten.
+## AI layer
 
----
+The model decides *what* to do. Application code owns *how* it happens: validation, database access, writes, and the numbers the model is given.
 
-## Project Structure
+- **Typed tools.** Chat calls Gemini with five application-owned tools: log a workout, create a routine, look up past performance, summarize a workout, and suggest substitutions. Arguments are validated with Pydantic, and tool rounds are capped. See [`chat/service.py`](backend/src/chat/service.py) and [`chat/llm_client.py`](backend/src/chat/llm_client.py).
+- **Recaps from computed metrics.** Sets, reps, volume and records are calculated in Python, with separate comparisons for left and right sides. When loads are missing or use incompatible units, the prompt says so and tells the model not to claim a regression. See [`workouts/recap.py`](backend/src/workouts/recap.py).
+- **MCP with least privilege.** A public read-only catalog and a private trainer server are separate. Personal access tokens carry `trainer:read` and `trainer:write` scopes, and writes require an idempotency key so a retry cannot log a workout twice. See [`src/mcp/`](backend/src/mcp).
+- **Anchored image generation.** Exercise illustrations use the first frame, or an uploaded reference, as a visual anchor for later movement phases. See [`genai/google_images.py`](backend/src/genai/google_images.py).
+- **Tracing and prompt management.** Chat, parsing and recaps are traced in Langfuse on a separate OpenTelemetry provider, so prompts stay out of general telemetry. See [Langfuse integration](backend/LANGFUSE_INTEGRATION.md).
 
-| Path | Purpose |
+**Known gap:** there is no offline eval suite yet, so model quality is observed through traces rather than measured against a fixed dataset.
+
+## Deployment
+
+The backend, database and reverse proxy run on one VPS. Releases are started by hand from [GitHub Actions](.github/workflows/deploy-vps.yml) during a supervised window. The workflow then:
+
+1. Builds the idle color while the live one keeps serving.
+2. Takes a database dump and checks that the archive is readable.
+3. Runs migrations, which must work with both the old and new code.
+4. Starts the idle color and waits for `/health/ready`. If it never becomes ready, the deploy fails and live traffic is not touched.
+5. Switches Caddy, then verifies through both the origin and the public API.
+6. Rolls Caddy back if verification fails. Otherwise, it stops the old color.
+
+Recurring jobs run from [systemd timers](backend/deploy/systemd/README.md), and database backups follow an [encrypted, pulled off-host runbook](backend/deploy/backups/README.md). The frontend deploys separately through Render.
+
+**Tradeoff:** one VPS keeps operations small but remains a single point of failure. [RFC 0011](backend/docs/rfcs/0011-zero-downtime-backend-deploys.md) covers the alternatives, and [`blue-green.sh`](backend/deploy/blue-green.sh) is the switch itself.
+
+## Stack
+
+| Area | Tools |
 | --- | --- |
-| [`backend/`](backend) | FastAPI application, SQLAlchemy models, Alembic migrations, and backend tests. |
-| [`pe-be-tracker-frontend/`](pe-be-tracker-frontend) | React 19 + Vite frontend application. |
-| [`docker-compose.yml`](docker-compose.yml) | Local multi-container development configuration. |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Open-source contributor guidelines and conventions. |
-| [`AGENTS.md`](AGENTS.md) | Reference file for AI agents and developer rule setups. |
+| Backend | Python 3.11–3.12, FastAPI, SQLAlchemy, Alembic, PostgreSQL, uv |
+| Frontend | React 19, TypeScript, Vite, TanStack Query, Zustand, Tailwind CSS v4 |
+| AI | Google Gemini through `google-genai`, MCP, Langfuse |
+| Operations | Docker Compose, Caddy, GitHub Actions, systemd, OpenTelemetry, Hetzner, Render |
+| Testing | pytest with an 80% coverage gate, Vitest, Playwright |
 
----
+## Run locally
 
-## Stack Overview
+You need [uv](https://docs.astral.sh/uv/), Node.js 22 with Corepack, and Docker for PostgreSQL.
 
-### Backend
-*   **Language & Runtime**: Python 3.10–3.12 managed by [**`uv`**](https://docs.astral.sh/uv/)
-*   **Web Framework**: FastAPI
-*   **ORM / Migrations**: SQLAlchemy + Alembic
-*   **Database**: PostgreSQL
-*   **AI Integration**: `google-genai` (Google Gemini)
-*   **Observability**: Langfuse (tracing and prompt management)
+**1. Database**
 
-### Frontend
-*   **Library**: React 19 (TypeScript)
-*   **Build Tool**: Vite
-*   **Router**: React Router v7
-*   **State Management**: Zustand
-*   **Data Fetching**: TanStack Query
-*   **Styling**: Tailwind CSS v4
-*   **Testing**: Vitest & Playwright
+```bash
+docker compose up db -d
+```
 
----
+**2. Backend**, from [`backend/`](backend)
 
-## AI Layer & Architecture
-
-What makes this project technically interesting is that the AI layer is not just free-form chat. It is structured around server-side function calling, typed inputs, real data grounding, and consistent image generation:
-
-*   **Server-Side Function Calling**: Instead of relying on prompt-only instructions, the chat assistant uses Google Gemini with application-owned tools. The backend defines and exposes these tools to Gemini.
-*   **Input Validation**: Tool inputs are validated using typed schemas before execution, ensuring reliability and security.
-*   **Data Grounding**: The assistant answers questions by running tools that query the database for real, user-specific workout metrics (PRs, volume deltas, history) and notes.
-*   **Post-Workout AI Recaps**: Automated, evidence-based coaching summaries are triggered asynchronously upon workout completion. Generated via [`backend/src/workouts/recap.py`](backend/src/workouts/recap.py) (`WorkoutRecapService`), it gathers workout statistics and qualitative notes to compose personalized coaching feedback.
-*   **Consistent Image Generation Pipeline**: An advanced multi-phase image generation system in [`backend/src/genai/google_images.py`](backend/src/genai/google_images.py) produces consistent, multi-frame exercise guide illustrations. It uses the first generated frame (or an uploaded reference) as a visual anchor image, feeding it back into the model to generate the subsequent exercise phases (e.g., start/eccentric vs concentric positions) while maintaining anatomical consistency, clothing, art style, and framing.
-*   **Observability**: Prompt versions, traces, and LLM latency are tracked in real-time using Langfuse. Details can be found in [`backend/LANGFUSE_INTEGRATION.md`](backend/LANGFUSE_INTEGRATION.md).
-
----
-
-## Quick Start (Local Development)
-
-The backend and frontend are typically run separately for a better hot-reloading experience.
-
-### Prerequisites
-*   Python 3.10 to 3.12 with [**`uv`**](https://docs.astral.sh/uv/)
-*   Node.js 20+ with Corepack-enabled pnpm
-*   PostgreSQL running (you can start a PostgreSQL container using `docker compose up db -d` from the root)
-
-### 1. Launch the Backend
-Navigate to [`backend/`](backend):
 ```bash
 cp .env.example .env
 uv sync
 uv run alembic upgrade head
 uv run uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
 ```
-*   **API Base**: `http://localhost:8000/api/v1`
-*   **Health Check**: `http://localhost:8000/health`
 
-### 2. Launch the Frontend
-Navigate to [`pe-be-tracker-frontend/`](pe-be-tracker-frontend):
+**3. Frontend**, from [`pe-be-tracker-frontend/`](pe-be-tracker-frontend)
+
 ```bash
 corepack enable
 pnpm install
 cp env.example .env.development
 pnpm run dev
 ```
-*   **Local URL**: `http://localhost:5173`
 
----
+Open `http://localhost:5173`. Signing in needs your own Google OAuth client, and AI features need `GOOGLE_AI_KEY`. The remaining settings are in [`backend/.env.example`](backend/.env.example).
 
-## Docker Compose Alternative
+## Tests
 
-To run the entire full-stack application inside containers:
-```bash
-docker compose up --build
-```
-*   **Frontend**: `http://localhost:3000`
-*   **Backend**: `http://localhost:8000`
-*   **Postgres**: `localhost:5432`
+| From | Command | Checks |
+| --- | --- | --- |
+| `backend/` | `uv run pytest` | Tests and coverage, against a dedicated test database |
+| `backend/` | `uv run ruff check .` | Lint |
+| `pe-be-tracker-frontend/` | `pnpm test` | Unit tests |
+| `pe-be-tracker-frontend/` | `pnpm run typecheck` | Types |
+| `pe-be-tracker-frontend/` | `pnpm run lint` | Lint |
+| `pe-be-tracker-frontend/` | `pnpm run test:e2e` | Playwright end-to-end tests |
 
-To stop containers and tear down resources including database volumes:
-```bash
-docker compose down -v
-```
+## Learn more and contribute
 
----
-
-## Common Development Commands
-
-### Backend Commands
-From [`backend/`](backend):
-```bash
-uv run pytest                            # Run full test suite with coverage
-uv run pytest --no-cov tests/test_file.py # Run a single test file without coverage checks
-uv run ruff check .                      # Lint codebase
-uv run ruff check . --fix                # Auto-fix lint errors
-uv run alembic current                   # Inspect current migration status
-uv run alembic upgrade head              # Apply all migrations
-```
-
-### Frontend Commands
-From [`pe-be-tracker-frontend/`](pe-be-tracker-frontend):
-```bash
-pnpm run dev                             # Start development server
-pnpm run lint                            # Run ESLint validation
-pnpm run typecheck                       # Check TypeScript compilability
-pnpm test                                # Run unit tests via Vitest
-pnpm run test:coverage                  # Run unit tests and generate coverage report
-pnpm run test:e2e                        # Run Playwright E2E tests
-```
-
----
-
-## Architecture & Conventions
-
-### Time and Timezones
-*   All datetime metrics are transported and stored in **UTC**.
-*   Conversions to UTC happen prior to database insertions/updates.
-*   User-facing components in React format timestamps into the client's local timezone.
-
-### Contributing
-For details on database optimization (such as `joinedload` vs `selectinload`), branching strategy (`main` as the PR target), and defensive Alembic migration patterns, please read our dedicated [**`CONTRIBUTING.md`**](CONTRIBUTING.md) guide.
-
----
+- [Design docs](backend/docs/rfcs/README.md): the reasoning behind the larger changes
+- [CI/CD](.github/ci-cd.md): workflows, deployment and rollback
+- [CONTRIBUTING.md](CONTRIBUTING.md): setup, conventions and pull requests
+- [AGENTS.md](AGENTS.md): repository instructions for coding agents
 
 ## License
 
-PersonalBestie is open-source software licensed under the [MIT License](LICENSE).
+[MIT](LICENSE)
