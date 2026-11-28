@@ -502,7 +502,9 @@ async def test_generate_response_returns_routine_recommendation_event(
             save_to_db=False,
         )
 
-    assert result["message"] == "I found a strong existing match in the routine library."
+    assert (
+        result["message"] == "I found a strong existing match in the routine library."
+    )
     assert result["events"][0]["type"] == "routine_recommended"
     assert result["events"][0]["recommendations"][0]["id"] == 42
     mock_create_routine.assert_not_awaited()

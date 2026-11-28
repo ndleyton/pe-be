@@ -160,7 +160,9 @@ def _score_candidate(
     preview_overlap = query_tokens & preview_tokens
     if preview_overlap:
         raw_score += min(3.0, 1.0 * len(preview_overlap))
-        reasons.append("program preview match" if is_program else "exercise preview match")
+        reasons.append(
+            "program preview match" if is_program else "exercise preview match"
+        )
 
     if str(summary.get("visibility", "")).endswith("public"):
         raw_score += 0.5
@@ -184,9 +186,7 @@ def _score_candidate(
     feature_matches = query_features & candidate_features
     if feature_matches:
         raw_score += min(6.0, 2.0 * len(feature_matches))
-        reasons.append(
-            "matches " + ", ".join(sorted(feature_matches)[:3]) + " intent"
-        )
+        reasons.append("matches " + ", ".join(sorted(feature_matches)[:3]) + " intent")
 
     equipment_features = _detect_features(filters.equipment or "", _EQUIPMENT_PHRASES)
     if equipment_features and not (equipment_features & candidate_features):

@@ -357,18 +357,24 @@ def test_rank_recommendations_ignores_filler_words_in_name_matches():
         "exercise_names_preview": [],
     }
 
-    assert rank_recommendations(
-        [unrelated],
-        RecommendationFilters(query="recommend a routine for the day"),
-        preview_key="exercise_names_preview",
-        limit=3,
-    ) == []
-    assert rank_recommendations(
-        [unrelated],
-        RecommendationFilters(query="something", days_per_week=3),
-        preview_key="exercise_names_preview",
-        limit=3,
-    ) == []
+    assert (
+        rank_recommendations(
+            [unrelated],
+            RecommendationFilters(query="recommend a routine for the day"),
+            preview_key="exercise_names_preview",
+            limit=3,
+        )
+        == []
+    )
+    assert (
+        rank_recommendations(
+            [unrelated],
+            RecommendationFilters(query="something", days_per_week=3),
+            preview_key="exercise_names_preview",
+            limit=3,
+        )
+        == []
+    )
 
 
 @pytest.mark.asyncio
