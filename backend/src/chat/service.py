@@ -75,6 +75,9 @@ from src.workouts.crud import (
 
 logger = logging.getLogger(__name__)
 
+# Gemini deletes uploaded files after 48 hours; refresh before that.
+PROVIDER_FILE_MAX_AGE = timedelta(hours=47)
+
 
 class LastExercisePerformanceArgs(BaseModel):
     exercise_name: str
@@ -1368,12 +1371,10 @@ For workout logs, offer to help analyze performance and suggest improvements."""
             )
         ]
         llm_messages.extend(
-            await self._build_conversation_messages(
-                persisted_history, upload_missing=False
-            )
+            await self._build_conversation_messages(persisted_history, is_history=True)
         )
         llm_messages.extend(
-            await self._build_conversation_messages(new_messages, upload_missing=True)
+            await self._build_conversation_messages(new_messages, is_history=False)
         )
 
         llm_client = self._get_llm_client()
@@ -1672,11 +1673,21 @@ For workout logs, offer to help analyze performance and suggest improvements."""
         await session.commit()
         return deleted_count
 
+    @staticmethod
+    def _provider_file_is_fresh(attachment) -> bool:
+        # A null upload time predates tracking, so its expiry is unknown.
+        return bool(
+            attachment.provider_file_uri
+            and attachment.provider_uploaded_at
+            and datetime.now(timezone.utc) - attachment.provider_uploaded_at
+            < PROVIDER_FILE_MAX_AGE
+        )
+
     async def _build_conversation_messages(
         self,
         messages: List[ChatMessage],
         *,
-        upload_missing: bool,
+        is_history: bool,
     ) -> List[ConversationMessage]:
         built_messages: list[ConversationMessage] = []
         for message in messages:
@@ -1687,22 +1698,39 @@ For workout logs, offer to help analyze performance and suggest improvements."""
                     continue
 
                 attachment = await self.get_attachment(part.attachment_id)
-                if upload_missing and not attachment.provider_file_uri:
-                    uploaded = await self._get_llm_client().aupload_file(
-                        path=self._attachment_file_path(attachment.storage_key),
-                        mime_type=attachment.mime_type,
-                        display_name=attachment.original_filename,
-                    )
+                if not self._provider_file_is_fresh(attachment):
+                    try:
+                        uploaded = await self._get_llm_client().aupload_file(
+                            path=self._attachment_file_path(attachment.storage_key),
+                            mime_type=attachment.mime_type,
+                            display_name=attachment.original_filename,
+                        )
+                        if not uploaded.uri:
+                            raise ValueError(
+                                f"Attachment {attachment.id} is not ready for Gemini processing"
+                            )
+                    except Exception as exc:
+                        if not is_history:
+                            if isinstance(exc, FileNotFoundError):
+                                raise ValueError(
+                                    "Image is no longer available. Please upload it again."
+                                ) from exc
+                            raise
+                        # One lost image must not block every later turn.
+                        logger.warning(
+                            "Omitting chat history image attachment_id=%s",
+                            attachment.id,
+                            exc_info=True,
+                        )
+                        parts.append(
+                            ContentPart(type="text", text="[Image no longer available]")
+                        )
+                        continue
                     attachment = await update_chat_attachment_provider_ref(
                         self.session,
                         attachment,
                         provider_file_name=uploaded.name,
                         provider_file_uri=uploaded.uri,
-                    )
-
-                if not attachment.provider_file_uri:
-                    raise ValueError(
-                        f"Attachment {attachment.id} is not ready for Gemini processing"
                     )
 
                 parts.append(
