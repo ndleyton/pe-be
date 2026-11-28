@@ -115,7 +115,7 @@ cp env.example .env.development
 pnpm run dev
 ```
 
-Open `http://localhost:5173`. Signing in needs your own Google OAuth client, and AI features need `GOOGLE_AI_KEY`. The remaining settings are in [`backend/.env.example`](backend/.env.example).
+Open `http://localhost:5173`. Signing in needs your own Google OAuth client, and AI features need `GOOGLE_AI_KEY`. Both are configured in `backend/.env`; see [`backend/.env.example`](backend/.env.example).
 
 ## Tests
 

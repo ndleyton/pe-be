@@ -5,7 +5,7 @@ Langfuse is optional. Without both keys, tracing is off and the hardcoded prompt
 ```bash
 LANGFUSE_PUBLIC_KEY=your-langfuse-public-key
 LANGFUSE_SECRET_KEY=your-langfuse-secret-key
-LANGFUSE_HOST=https://cloud.langfuse.com
+LANGFUSE_HOST=https://us.cloud.langfuse.com  # must match the region of your keys
 ```
 
 ## What is traced

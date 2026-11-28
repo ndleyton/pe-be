@@ -2,7 +2,7 @@
 
 This repository uses GitHub Actions for automated testing, packaging, and deployment support, and Dependabot for automated dependency updates.
 
-Pull requests target `main`. Render deploys the frontend when changes merge to `main`; backend releases are started manually with `deploy-vps.yml` and use a blue-green swap on one VPS. Some workflows still list a `develop` trigger and contain placeholder deploy jobs, which deploy nothing.
+Pull requests target `main`. Render deploys the frontend when changes merge to `main`; backend releases are started manually with `deploy-vps.yml` and use a blue-green swap on one VPS. Some workflows still list a `develop` trigger. `deploy-vps.yml` is the only workflow that deploys.
 
 ## 🚀 Workflows Overview
 
@@ -12,8 +12,6 @@ Pull requests target `main`. Render deploys the frontend when changes merge to `
 **Jobs:**
 - **Test**: Linting, type checking, unit tests with coverage
 - **Build**: Create production build artifacts
-- **Deploy Staging**: Placeholder job on `develop`
-- **Deploy Production**: Placeholder job on `main`
 
 ### 2. Backend CI/CD (`backend.yml`)
 **Triggers:** Push/PR to `main` or `develop` with backend changes
@@ -27,7 +25,7 @@ Pull requests target `main`. Render deploys the frontend when changes merge to `
 **Triggers:** Manual dispatch only
 
 **Jobs:**
-- **Deploy to Production VPS**: Sync the repository, write production config, build the idle backend color, snapshot the database, run migrations, wait for readiness, switch Caddy, verify ingress, stop the old color, and refresh `systemd` timers
+- **Deploy to Production VPS**: Write production config, sync the repository, build the idle backend color, snapshot the database, run migrations, wait for readiness, switch Caddy, verify ingress, stop the old color, and refresh `systemd` timers
 
 ### 4. Frontend E2E (`e2e.yml`)
 **Triggers:** Pull requests to `main` or `develop` with frontend/backend changes, plus manual dispatch
@@ -36,7 +34,7 @@ Pull requests target `main`. Render deploys the frontend when changes merge to `
 - **E2E**: Boot backend + frontend and run Playwright tests
 
 ### 5. PR Validation (`pr-validation.yml`)
-**Triggers:** All pull requests
+**Triggers:** Pull requests to `main` or `develop`
 
 **Jobs:**
 - **Changes Detection**: Identify which parts of codebase changed
@@ -47,9 +45,8 @@ Pull requests target `main`. Render deploys the frontend when changes merge to `
 **Triggers:** Git tags starting with `v*`
 
 **Jobs:**
-- **Create Release**: Generate GitHub release with changelog
+- **Create Release**: Create a GitHub release from a fixed notes template (edit the notes by hand)
 - **Build & Package**: Create release artifacts (frontend build, Docker image)
-- **Deploy Production**: Placeholder release-stage job for future production automation
 
 ## 🔧 Setup Requirements
 
@@ -76,7 +73,7 @@ Configure these for `main` branch:
 
 ### Environments
 Create these environments in GitHub Settings:
-- `production` - Used by VPS deployment and release workflows
+- `production` - Used by VPS deployment
 
 ## 📝 Development Workflow
 
@@ -84,7 +81,15 @@ Create these environments in GitHub Settings:
 1. Create a short-lived branch from `main`
 2. Open a PR to `main`; CI runs validation and tests
 3. Rebase onto `origin/main`, then merge after checks pass
-4. Run `deploy-vps.yml` manually for backend changes; deploy additive backend changes before the frontend changes that need them
+4. For backend changes, run `deploy-vps.yml` manually after merging
+
+### When a frontend change depends on a backend change:
+Merging publishes the frontend, so use separate PRs:
+1. Merge the additive backend PR
+2. Run `deploy-vps.yml` and wait for it to pass, including `/api/v1/health/ready` through the public API
+3. Check the new endpoint or field through the public API, because readiness alone does not exercise it
+4. Merge the dependent frontend PR
+5. Remove obsolete backend behavior in a later PR, once its callers have migrated
 
 ### Dependency Updates:
 1. Dependabot opens frontend and backend dependency PRs on the configured weekly schedule
@@ -95,7 +100,7 @@ Create these environments in GitHub Settings:
 
 ### Frontend Tests
 - **Unit Tests**: Vitest with React Testing Library
-- **Coverage**: 80% minimum threshold
+- **Coverage**: Reported, with no enforced minimum
 - **Linting**: ESLint with React hooks plugin
 - **Type Checking**: TypeScript strict mode
 
