@@ -360,7 +360,7 @@ jobs:
           cd "${DEPLOY_PATH}"
           bash backend/deploy/blue-green.sh stop-inactive
           # First blue-green deploy: retire the legacy single-container backend.
-          if docker inspect pe-be-backend >/dev/null 2>&1; then
+          if docker container inspect pe-be-backend >/dev/null 2>&1; then
             docker stop pe-be-backend
             docker rm pe-be-backend
           fi
