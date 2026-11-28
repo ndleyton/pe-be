@@ -77,6 +77,8 @@ logger = logging.getLogger(__name__)
 
 # Gemini deletes uploaded files after 48 hours; refresh before that.
 PROVIDER_FILE_MAX_AGE = timedelta(hours=47)
+# Shared by all history uploads in a turn, so old images cannot stall the reply.
+HISTORY_UPLOAD_TIMEOUT_SECONDS = 10
 
 
 class LastExercisePerformanceArgs(BaseModel):
@@ -1690,6 +1692,11 @@ For workout logs, offer to help analyze performance and suggest improvements."""
         is_history: bool,
     ) -> List[ConversationMessage]:
         built_messages: list[ConversationMessage] = []
+        upload_deadline = (
+            asyncio.get_running_loop().time() + HISTORY_UPLOAD_TIMEOUT_SECONDS
+            if is_history
+            else None
+        )
         for message in messages:
             parts = []
             for part in self._normalize_parts(message):
@@ -1700,11 +1707,12 @@ For workout logs, offer to help analyze performance and suggest improvements."""
                 attachment = await self.get_attachment(part.attachment_id)
                 if not self._provider_file_is_fresh(attachment):
                     try:
-                        uploaded = await self._get_llm_client().aupload_file(
-                            path=self._attachment_file_path(attachment.storage_key),
-                            mime_type=attachment.mime_type,
-                            display_name=attachment.original_filename,
-                        )
+                        async with asyncio.timeout_at(upload_deadline):
+                            uploaded = await self._get_llm_client().aupload_file(
+                                path=self._attachment_file_path(attachment.storage_key),
+                                mime_type=attachment.mime_type,
+                                display_name=attachment.original_filename,
+                            )
                         if not uploaded.uri:
                             raise ValueError(
                                 f"Attachment {attachment.id} is not ready for Gemini processing"

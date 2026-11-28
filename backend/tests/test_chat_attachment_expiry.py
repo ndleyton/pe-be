@@ -1,12 +1,24 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from src.chat.crud import create_chat_attachment, update_chat_attachment_provider_ref
-from src.chat.llm_client import UploadedFileRef
-from src.chat.schemas import ChatMessage, ChatMessagePart
+from src.chat import service as chat_service
+from src.chat.crud import (
+    add_message_to_conversation,
+    create_chat_attachment,
+    create_conversation,
+    update_chat_attachment_provider_ref,
+)
+from src.chat.llm_client import ConversationMessage, LLMResponse, UploadedFileRef
+from src.chat.schemas import (
+    ChatMessage,
+    ChatMessagePart,
+    ConversationCreate,
+    ConversationMessageCreate,
+)
 from src.chat.service import ChatService
 from src.users.models import User
 
@@ -125,3 +137,85 @@ async def test_provider_ref_records_upload_time(db_session, attachment):
         db_session, attachment, provider_file_name="files/a", provider_file_uri="a"
     )
     assert attachment.provider_uploaded_at >= before
+
+
+async def test_stalled_history_uploads_do_not_block_text_reply(
+    db_session, attachment, monkeypatch
+):
+    monkeypatch.setattr(chat_service, "HISTORY_UPLOAD_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(chat_service.settings, "GOOGLE_AI_KEY", "test-key")
+    # Two stale images that stall, then one that is still usable after the deadline.
+    attachments = [attachment]
+    for key in ("stale-2.jpg", "fresh.jpg"):
+        attachments.append(
+            await create_chat_attachment(
+                db_session,
+                user_id=attachment.user_id,
+                original_filename=key,
+                storage_key=key,
+                mime_type="image/jpeg",
+                size_bytes=1,
+                sha256="0" * 64,
+                width=1,
+                height=1,
+            )
+        )
+    await update_chat_attachment_provider_ref(
+        db_session,
+        attachments[2],
+        provider_file_name="files/fresh",
+        provider_file_uri="fresh",
+    )
+    conversation = await create_conversation(
+        db_session, ConversationCreate(title="Old"), attachment.user_id
+    )
+    await add_message_to_conversation(
+        db_session,
+        conversation.id,
+        ConversationMessageCreate(
+            role="user",
+            content="",
+            parts=[
+                ChatMessagePart(type="image", attachment_id=item.id)
+                for item in attachments
+            ],
+        ),
+        attachment.user_id,
+    )
+    # Reload messages and parts as a new request would.
+    conversation_id, user_id = conversation.id, attachment.user_id
+    db_session.expire_all()
+
+    async def stall(**_kwargs):
+        await asyncio.Event().wait()
+
+    complete = AsyncMock(
+        return_value=LLMResponse(ConversationMessage(role="assistant", content="Hi!"))
+    )
+    service = ChatService(
+        user_id=user_id,
+        session=db_session,
+        llm_client=SimpleNamespace(
+            model_name="test", aupload_file=stall, acomplete=complete
+        ),
+    )
+    service.langfuse = None
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    result = await asyncio.wait_for(
+        service.generate_response(
+            [{"role": "user", "content": "Hello"}], conversation_id=conversation_id
+        ),
+        timeout=5,
+    )
+
+    assert result["message"] == "Hi!"
+    # A per-image deadline would need at least 2s.
+    assert loop.time() - started < 1.9
+    history = complete.await_args.args[0][1]
+    assert [part.text or part.file_uri for part in history.parts] == [
+        "[Image no longer available]",
+        "[Image no longer available]",
+        "fresh",
+    ]
