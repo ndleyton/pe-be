@@ -188,9 +188,10 @@ async def test_generate_recap_records_langfuse_trace_and_saves(monkeypatch, stri
     assert workout.recap == recap
     if strict:
         session.flush.assert_awaited_once()
-        session.commit.assert_not_awaited()
-    else:
+        # Only the pre-Gemini connection release; the caller owns the final commit.
         session.commit.assert_awaited_once()
+    else:
+        assert session.commit.await_count == 2
         session.flush.assert_not_awaited()
     assert client_holder["client"].api_key == "google-key"
     assert langfuse.trace_kwargs["name"] == "workout-recap"
@@ -325,7 +326,9 @@ async def test_generate_recap_updates_langfuse_on_error(monkeypatch, strict):
     else:
         recap = await WorkoutRecapService.generate_recap(session, 9, 84)
         assert recap == "Error generating recap: quota exceeded"
-    session.commit.assert_not_called()
+    # Only the pre-Gemini connection release.
+    session.commit.assert_awaited_once()
+    assert workout.recap is None
     assert langfuse.trace_obj.generations == []
     assert langfuse.trace_obj.updates[-1]["metadata"]["status"] == "error"
     assert langfuse.trace_obj.updates[-1]["metadata"]["error"] == "quota exceeded"
@@ -374,7 +377,8 @@ async def test_strict_recap_does_not_save_unavailable_generation(monkeypatch, fa
         await WorkoutRecapService.generate_recap(session, 9, 84, raise_on_error=True)
 
     assert workout.recap is None
-    session.commit.assert_not_awaited()
+    # Only the pre-Gemini connection release, never a save.
+    assert session.commit.await_count == (0 if failure == "missing_key" else 1)
 
 
 @pytest.mark.parametrize("current_weight, is_pr", [(30, False), (45, True)])

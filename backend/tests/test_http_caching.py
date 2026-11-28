@@ -197,3 +197,28 @@ async def test_cache_sweeps_expired_cold_keys_on_unrelated_access(monkeypatch):
 
     assert "stale-key" not in cache._entries
     assert "fresh-key" in cache._entries
+
+
+async def test_cache_evicts_least_recently_used_to_stay_under_max_bytes():
+    cache = TTLResponseCache(max_bytes=10_000)
+    for key in ("a", "b"):
+        await cache.set(key, body=b"x" * 3000, ttl_seconds=60, tags=("t",))
+    await cache.get("a")
+    await cache.set("c", body=b"x" * 3000, ttl_seconds=60, tags=("t",))
+    assert list(cache._entries) == ["a", "c"]
+    assert cache._tag_index["t"] == {"a", "c"}
+
+    oversized = await cache.set("big", body=b"x" * 10_000, ttl_seconds=60)
+    assert len(oversized.body) == 10_000
+    assert list(cache._entries) == ["a", "c"]
+
+    for i in range(100):
+        await cache.set(f"tiny-{i}", body=b"", ttl_seconds=60)
+    assert cache.metrics_snapshot().entry_count < 10
+
+
+async def test_exercise_types_rejects_unknown_order_by(async_client: AsyncClient):
+    response = await async_client.get(
+        f"{settings.API_PREFIX}/exercises/exercise-types/?order_by=unexpected"
+    )
+    assert response.status_code == 422

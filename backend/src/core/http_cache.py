@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+from collections import OrderedDict
 from dataclasses import dataclass
 from time import monotonic
 from typing import Iterable
@@ -10,6 +11,9 @@ from starlette.responses import Response
 
 from src.core.cache_metrics import CacheMetricsSnapshot
 
+# Rough Python container cost per entry, so tiny bodies still count to the cap.
+ENTRY_OVERHEAD_BYTES = 1024
+
 
 @dataclass(slots=True)
 class CachedJSONBody:
@@ -19,8 +23,15 @@ class CachedJSONBody:
 
 
 class TTLResponseCache:
-    def __init__(self, *, sweep_interval_seconds: int = 60) -> None:
-        self._entries: dict[str, CachedJSONBody] = {}
+    def __init__(
+        self,
+        *,
+        sweep_interval_seconds: int = 60,
+        max_bytes: int = 32 * 1024 * 1024,
+    ) -> None:
+        self._max_bytes = max_bytes
+        # Ordered least to most recently used.
+        self._entries: OrderedDict[str, CachedJSONBody] = OrderedDict()
         self._tag_index: dict[str, set[str]] = {}
         self._lock = asyncio.Lock()
         self._sweep_interval_seconds = sweep_interval_seconds
@@ -38,6 +49,7 @@ class TTLResponseCache:
             if entry.expires_at <= now:
                 self._remove_key_unlocked(key)
                 return None
+            self._entries.move_to_end(key)
             return entry
 
     async def set(
@@ -57,9 +69,19 @@ class TTLResponseCache:
         async with self._lock:
             self._maybe_sweep_unlocked(now)
             self._remove_key_unlocked(key)
+            entry_size = _estimate_entry_size(key, entry)
+            if entry_size + ENTRY_OVERHEAD_BYTES > self._max_bytes:
+                return entry
+            while (
+                self._approx_bytes
+                + entry_size
+                + (len(self._entries) + 1) * ENTRY_OVERHEAD_BYTES
+                > self._max_bytes
+            ):
+                self._remove_key_unlocked(next(iter(self._entries)))
             self._entries[key] = entry
             self._body_bytes += len(entry.body)
-            self._approx_bytes += _estimate_entry_size(key, entry)
+            self._approx_bytes += entry_size
             for tag in tags:
                 self._tag_index.setdefault(tag, set()).add(key)
         return entry
