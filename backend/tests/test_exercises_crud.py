@@ -1,4 +1,6 @@
+import random
 from datetime import datetime, timezone
+from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
@@ -1903,3 +1905,181 @@ async def test_v2_stats_exclude_unperformed_sessions_and_preserve_side_history(
                 "loadExcludedSets": 0,
             },
         }
+
+
+def _summarize_v2_stats(stats: dict, workout: Workout) -> dict:
+    """Reduce full v2 stats to what get_prior_side_stats must report."""
+    unit = stats["intensityUnit"]
+    sides: dict = {}
+    for session in stats.get("sessions", []):
+        if (
+            session["workoutId"] == workout.id
+            or session["date"] >= workout.start_time.isoformat()
+        ):
+            continue
+        for side, item in session["sideBreakdown"].items():
+            previous = sides.get(side, {"allTimeMaxWeight": Decimal("0")})
+            weight = Decimal(str(item["maxWeight"]))
+            sides[side] = {
+                "maxWeight": weight,
+                "totalVolume": Decimal(str(item["totalVolume"])),
+                "loadExcludedSets": item["loadExcludedSets"],
+                "allTimeMaxWeight": max(previous["allTimeMaxWeight"], weight),
+            }
+    return {
+        "intensityUnit": {"abbreviation": unit["abbreviation"]} if unit else None,
+        "sides": sides,
+    }
+
+
+@pytest.mark.parametrize("type_count", [1, 8])
+async def test_prior_side_stats_match_v2_stats_with_constant_queries(
+    db_session, type_count
+):
+    user = await _seed_user(db_session, "prior@example.com")
+    other = await _seed_user(db_session, "other-prior@example.com")
+    workout_type = await _seed_workout_type(db_session, "Prior")
+    kg = await _seed_intensity_unit(db_session)
+    lbs = await _seed_intensity_unit(db_session, "Pounds", "lbs")
+    bodyweight = await _seed_intensity_unit(db_session, "Bodyweight", "bw")
+    exercise_types = [
+        await _seed_exercise_type(
+            db_session,
+            f"Prior {index}",
+            # Cycle through both mass units and the no-default fallback.
+            default_intensity_unit=(kg.id, lbs.id, None)[index % 3],
+        )
+        for index in range(type_count - 1)
+    ]
+    # Another user's candidate is hidden from this user.
+    exercise_types.append(
+        await _seed_exercise_type(
+            db_session,
+            "Hidden",
+            owner_id=other.id,
+            status=ExerciseType.ExerciseTypeStatus.candidate,
+        )
+        if type_count > 1
+        else await _seed_exercise_type(
+            db_session, "Prior", default_intensity_unit=kg.id
+        )
+    )
+
+    rng = random.Random(7)
+    workouts = {}
+    for day, owner in [*((day, user) for day in range(1, 9)), (3, other)]:
+        date = datetime(2026, 4, day, tzinfo=timezone.utc)
+        workout = await _seed_workout(
+            db_session, owner.id, workout_type.id, start_time=date
+        )
+        if owner is user:
+            workouts[day] = workout
+        if day == 2:
+            # Workouts without a start time are dated by creation.
+            workout.start_time = None
+            workout.created_at = date
+        for exercise_type in exercise_types:
+            for deleted in (False, day == 4):
+                exercise = await _seed_exercise(
+                    db_session,
+                    workout_id=workout.id,
+                    exercise_type_id=exercise_type.id,
+                    created_at=date,
+                    deleted_at=date if deleted else None,
+                )
+                for _ in range(3):
+                    row = await _seed_exercise_set(
+                        db_session,
+                        exercise_id=exercise.id,
+                        # One unit per exercise type and day keeps the fallback
+                        # unit independent of exercise order within a workout.
+                        intensity_unit_id=(
+                            [kg, lbs][day % 2]
+                            if day > 7
+                            else rng.choice([kg, lbs, bodyweight])
+                        ).id,
+                        intensity=rng.choice(
+                            [None, *(Decimal(value) for value in range(20, 60))]
+                        ),
+                        reps=rng.choice([None, 5, 8]),
+                        deleted_at=date if rng.random() < 0.1 else None,
+                    )
+                    row.side = rng.choice([None, "both", "left", "right"])
+                    row.done = rng.random() < 0.8
+                    if rng.random() < 0.3:
+                        # Legacy rows predate canonical loads.
+                        row.canonical_intensity = None
+                        if rng.random() < 0.5:
+                            row.canonical_intensity_unit_id = None
+    await db_session.commit()
+    current = workouts[6]
+
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, *args) -> None:
+        statements.append(statement)
+
+    sync_engine = db_session.bind.sync_engine
+    event.listen(sync_engine, "before_cursor_execute", capture)
+    try:
+        actual = await crud.get_prior_side_stats(
+            db_session, [item.id for item in exercise_types], user.id, current
+        )
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", capture)
+
+    # Types, units and two history reads, plus the fallback unit when needed.
+    assert len(statements) == (4 if type_count == 1 else 5)
+    assert any(item["sides"] for item in actual.values())
+    for exercise_type in exercise_types:
+        expected = await crud.get_exercise_type_stats(
+            db_session, exercise_type.id, user.id, metrics_version=2
+        )
+        assert actual.get(
+            exercise_type.id, {"intensityUnit": None, "sides": {}}
+        ) == _summarize_v2_stats(expected, current)
+    if type_count > 1:
+        assert exercise_types[-1].id not in actual
+
+
+async def test_prior_side_stats_count_records_without_canonical_load(db_session):
+    user = await _seed_user(db_session, "legacy-prior@example.com")
+    workout_type = await _seed_workout_type(db_session, "Legacy prior")
+    unit = await _seed_intensity_unit(db_session)
+    exercise_type = await _seed_exercise_type(
+        db_session, "Legacy prior", default_intensity_unit=unit.id
+    )
+    # The oldest session holds the record, stored without a canonical load.
+    for day, intensity in ((1, 100), (2, 80), (3, 60)):
+        date = datetime(2026, 4, day, tzinfo=timezone.utc)
+        workout = await _seed_workout(
+            db_session, user.id, workout_type.id, start_time=date
+        )
+        exercise = await _seed_exercise(
+            db_session,
+            workout_id=workout.id,
+            exercise_type_id=exercise_type.id,
+            created_at=date,
+        )
+        row = await _seed_exercise_set(
+            db_session,
+            exercise_id=exercise.id,
+            intensity_unit_id=unit.id,
+            intensity=intensity,
+            reps=5,
+        )
+        row.done = True
+        if day == 1:
+            row.canonical_intensity = None
+    await db_session.commit()
+
+    stats = await crud.get_prior_side_stats(
+        db_session, [exercise_type.id], user.id, workout
+    )
+
+    assert stats[exercise_type.id]["sides"]["both"] == {
+        "maxWeight": 80,
+        "totalVolume": 400,
+        "loadExcludedSets": 0,
+        "allTimeMaxWeight": 100,
+    }
