@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { updateWorkout } from "@/features/workouts/api";
-import { makeWorkout } from "@/test/fixtures";
+import { makeWorkout, makeWorkoutsCache } from "@/test/fixtures";
 
 import { useWorkoutNameUpdate } from "./useWorkoutNameUpdate";
 
@@ -103,7 +103,7 @@ describe("useWorkoutNameUpdate", () => {
     const workoutId = "123";
     const newName = "Optimistic Name";
     const previousWorkout = makeWorkout({ id: 123, name: "Old Name" });
-    const previousWorkouts = { data: [previousWorkout], next_cursor: null };
+    const previousWorkouts = makeWorkoutsCache([makeWorkout()], [previousWorkout]);
 
     mockQueryClient.getQueryData.mockImplementation((key) => {
       if (key[0] === "workout") return previousWorkout;
@@ -141,13 +141,13 @@ describe("useWorkoutNameUpdate", () => {
       (call) => call[0][0] === "workouts",
     )?.[1];
     const updatedWorkoutsList = workoutsUpdater(previousWorkouts);
-    expect(updatedWorkoutsList.data[0].name).toBe(newName);
+    expect(updatedWorkoutsList.pages[1].data[0].name).toBe(newName);
   });
 
   it("restores previous cache state in onError", async () => {
     const workoutId = "123";
     const previousWorkout = makeWorkout({ id: 123, name: "Old Name" });
-    const previousWorkouts = { data: [previousWorkout], next_cursor: null };
+    const previousWorkouts = makeWorkoutsCache([makeWorkout()], [previousWorkout]);
 
     // Set up context for onError
     mockQueryClient.getQueryData.mockImplementation((key) => {
@@ -204,9 +204,12 @@ describe("useWorkoutNameUpdate", () => {
     );
     const lastWorkoutsUpdater = workoutsCalls[workoutsCalls.length - 1][1];
 
-    const initialList = { data: [makeWorkout({ id: 123, name: "Old" })] };
+    const initialList = makeWorkoutsCache(
+      [makeWorkout()],
+      [makeWorkout({ id: 123, name: "Old" })],
+    );
     const updatedList = lastWorkoutsUpdater(initialList);
-    expect(updatedList.data[0]).toEqual(updatedWorkout);
+    expect(updatedList.pages[1].data[0]).toEqual(updatedWorkout);
   });
 
   it("invalidates workouts query onSettled", async () => {

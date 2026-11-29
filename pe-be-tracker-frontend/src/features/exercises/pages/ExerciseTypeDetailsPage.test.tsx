@@ -1,10 +1,19 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 
 import { render } from "@/test/testUtils";
-import { makeExerciseType, makeMuscle, makeMuscleGroup } from "@/test/fixtures";
+import { addExerciseToCurrentWorkout } from "@/features/workouts";
+import {
+  makeExercise,
+  makeExerciseType,
+  makeMuscle,
+  makeMuscleGroup,
+  makeOngoingWorkout,
+  makeWorkoutsCache,
+} from "@/test/fixtures";
 import ExerciseTypeDetailsPage from "./ExerciseTypeDetailsPage";
 import {
   getExerciseTypeById,
@@ -540,5 +549,65 @@ describe("ExerciseTypeDetailsPage", () => {
       "Only signed-in users can use Personal Bestie.",
     );
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  describe("adding to the current workout", () => {
+    const addExercise = async (
+      cachedWorkouts: ReturnType<typeof makeOngoingWorkout>[],
+      cachedExercises?: ReturnType<typeof makeExercise>[],
+    ) => {
+      mockGetExerciseTypeById.mockResolvedValue(
+        makeExerciseType({ id: 12, status: "released", images: [] }),
+      );
+      let resolve!: (workout: unknown) => void;
+      vi.mocked(addExerciseToCurrentWorkout).mockReturnValue(
+        new Promise((done) => {
+          resolve = done;
+        }),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false, staleTime: Infinity },
+          mutations: { retry: false },
+        },
+      });
+      queryClient.setQueryData(["workouts"], makeWorkoutsCache(cachedWorkouts));
+      if (cachedExercises) {
+        queryClient.setQueryData(["exercises", "7"], cachedExercises);
+      }
+
+      render(<ExerciseTypeDetailsPage />, { queryClient });
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^add/i }),
+      );
+      await waitFor(() => expect(addExerciseToCurrentWorkout).toHaveBeenCalled());
+      return { queryClient, resolve };
+    };
+
+    it("does not duplicate an exercise the server reuses", async () => {
+      const workout = makeOngoingWorkout({ id: 7 });
+      const existing = makeExercise({ id: 1, workout_id: 7, exercise_type_id: 12 });
+      const { queryClient, resolve } = await addExercise([workout], [existing]);
+
+      expect(queryClient.getQueryData(["exercises", "7"])).toEqual([existing]);
+      await act(async () => resolve(workout));
+      await waitFor(() =>
+        expect(mockNavigate).toHaveBeenCalledWith("/workouts/7", {
+          state: { scrollToBottomOnLoad: true },
+        }),
+      );
+      expect(queryClient.getQueryData(["exercises", "7"])).toEqual([existing]);
+      expect(queryClient.getQueryState(["exercises", "7"])?.isInvalidated).toBe(true);
+    });
+
+    it("refreshes a fresh, empty workouts list when the server creates a workout", async () => {
+      const { queryClient, resolve } = await addExercise([]);
+      expect(queryClient.getQueryState(["workouts"])?.isInvalidated).toBe(false);
+
+      await act(async () => resolve(makeOngoingWorkout({ id: 8 })));
+      await waitFor(() =>
+        expect(queryClient.getQueryState(["workouts"])?.isInvalidated).toBe(true),
+      );
+    });
   });
 });
