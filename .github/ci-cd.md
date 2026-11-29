@@ -45,8 +45,9 @@ Pull requests target `main`. Render deploys the frontend when changes merge to `
 **Triggers:** Git tags starting with `v*`
 
 **Jobs:**
-- **Create Release**: Create a GitHub release from a fixed notes template (edit the notes by hand)
-- **Build & Package**: Create release artifacts (frontend build, Docker image)
+- **Create Release**: Create a draft GitHub release with GitHub-generated notes
+- **Build & Package**: Build the release artifacts (frontend build, Docker image) and upload them to the draft
+- **Publish Release**: Publish the draft once the uploads succeed
 
 ## 🔧 Setup Requirements
 
