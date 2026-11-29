@@ -23,26 +23,3 @@ export const updateWorkoutInCache = (
         : page,
     ),
   };
-
-export const getCachedWorkouts = (
-  cache: InfiniteData<PaginatedWorkouts> | undefined,
-): Workout[] =>
-  cache?.pages?.flatMap((page) =>
-    Array.isArray(page?.data) ? page.data : [],
-  ) ?? [];
-
-export const getActiveWorkout = (workouts: Workout[]): Workout | null =>
-  workouts.reduce<Workout | null>((activeWorkout, workout) => {
-    if (workout.end_time) {
-      return activeWorkout;
-    }
-
-    if (!activeWorkout) {
-      return workout;
-    }
-
-    return new Date(workout.start_time).getTime()
-      > new Date(activeWorkout.start_time).getTime()
-      ? workout
-      : activeWorkout;
-  }, null);

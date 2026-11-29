@@ -552,24 +552,26 @@ describe("ExerciseTypeDetailsPage", () => {
   });
 
   describe("adding to the current workout", () => {
-    const older = makeOngoingWorkout({ id: 5, start_time: "2024-01-01T08:00:00Z" });
-    const active = makeOngoingWorkout({ id: 7, start_time: "2024-01-02T08:00:00Z" });
-    const existing = makeExercise({ id: 1, workout_id: 7 });
-
-    const addExercise = async (cachedExercises?: typeof existing[]) => {
+    const addExercise = async (
+      cachedWorkouts: ReturnType<typeof makeOngoingWorkout>[],
+      cachedExercises?: ReturnType<typeof makeExercise>[],
+    ) => {
       mockGetExerciseTypeById.mockResolvedValue(
         makeExerciseType({ id: 12, status: "released", images: [] }),
       );
-      let settle!: { resolve: (value: unknown) => void; reject: (error: Error) => void };
+      let resolve!: (workout: unknown) => void;
       vi.mocked(addExerciseToCurrentWorkout).mockReturnValue(
-        new Promise((resolve, reject) => {
-          settle = { resolve, reject };
+        new Promise((done) => {
+          resolve = done;
         }),
       );
       const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+        defaultOptions: {
+          queries: { retry: false, staleTime: Infinity },
+          mutations: { retry: false },
+        },
       });
-      queryClient.setQueryData(["workouts"], makeWorkoutsCache([active], [older]));
+      queryClient.setQueryData(["workouts"], makeWorkoutsCache(cachedWorkouts));
       if (cachedExercises) {
         queryClient.setQueryData(["exercises", "7"], cachedExercises);
       }
@@ -579,49 +581,33 @@ describe("ExerciseTypeDetailsPage", () => {
         await screen.findByRole("button", { name: /^add/i }),
       );
       await waitFor(() => expect(addExerciseToCurrentWorkout).toHaveBeenCalled());
-      return { queryClient, settle };
+      return { queryClient, resolve };
     };
 
-    it("appends to the latest open workout and rolls back on error", async () => {
-      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-      const { queryClient, settle } = await addExercise([existing]);
+    it("does not duplicate an exercise the server reuses", async () => {
+      const workout = makeOngoingWorkout({ id: 7 });
+      const existing = makeExercise({ id: 1, workout_id: 7, exercise_type_id: 12 });
+      const { queryClient, resolve } = await addExercise([workout], [existing]);
 
-      expect(queryClient.getQueryData(["exercises", "7"])).toEqual([
-        existing,
-        expect.objectContaining({ exercise_type_id: 12, workout_id: 7 }),
-      ]);
-      expect(queryClient.getQueryData(["exercises", "5"])).toBeUndefined();
-
-      await act(async () => settle.reject(new Error("failed")));
+      expect(queryClient.getQueryData(["exercises", "7"])).toEqual([existing]);
+      await act(async () => resolve(workout));
       await waitFor(() =>
-        expect(queryClient.getQueryData(["exercises", "7"])).toEqual([existing]),
+        expect(mockNavigate).toHaveBeenCalledWith("/workouts/7", {
+          state: { scrollToBottomOnLoad: true },
+        }),
       );
-      consoleError.mockRestore();
+      expect(queryClient.getQueryData(["exercises", "7"])).toEqual([existing]);
+      expect(queryClient.getQueryState(["exercises", "7"])?.isInvalidated).toBe(true);
     });
 
-    it("rolls back when the server adds to a different workout", async () => {
-      const { queryClient, settle } = await addExercise([existing]);
-      expect(queryClient.getQueryData(["exercises", "7"])).toHaveLength(2);
+    it("refreshes a fresh, empty workouts list when the server creates a workout", async () => {
+      const { queryClient, resolve } = await addExercise([]);
+      expect(queryClient.getQueryState(["workouts"])?.isInvalidated).toBe(false);
 
-      await act(async () => settle.resolve(makeOngoingWorkout({ id: 8 })));
+      await act(async () => resolve(makeOngoingWorkout({ id: 8 })));
       await waitFor(() =>
-        expect(queryClient.getQueryData(["exercises", "7"])).toEqual([existing]),
+        expect(queryClient.getQueryState(["workouts"])?.isInvalidated).toBe(true),
       );
-    });
-
-    it("keeps the row and marks the list stale when the guess was right", async () => {
-      const { queryClient, settle } = await addExercise([existing]);
-
-      await act(async () => settle.resolve(active));
-      await waitFor(() =>
-        expect(queryClient.getQueryState(["exercises", "7"])?.isInvalidated).toBe(true),
-      );
-      expect(queryClient.getQueryData(["exercises", "7"])).toHaveLength(2);
-    });
-
-    it("does not create a partial list when exercises are not cached", async () => {
-      const { queryClient } = await addExercise();
-      expect(queryClient.getQueryData(["exercises", "7"])).toBeUndefined();
     });
   });
 });

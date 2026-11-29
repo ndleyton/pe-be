@@ -17,7 +17,6 @@ import {
   releaseExerciseType,
   requestExerciseTypeEvaluation,
   updateExerciseType,
-  type Exercise,
   type IntensityUnit,
 } from "@/features/exercises/api";
 import { useAuthStore } from "@/stores";
@@ -43,11 +42,6 @@ const preloadProgressiveOverloadChart = createIntentPreload(() =>
 import { LastWorkoutInfo } from "@/features/exercises/components/LastWorkoutInfo/LastWorkoutInfo";
 import { PersonalBestInfo } from "@/features/exercises/components/PersonalBestInfo/PersonalBestInfo";
 import { addExerciseToCurrentWorkout } from "@/features/workouts";
-import {
-  getActiveWorkout,
-  getCachedWorkouts,
-  type WorkoutsCache,
-} from "@/features/workouts/lib/workoutsCache";
 import { Button } from "@/shared/components/ui/button";
 import { useAppBackNavigation } from "@/shared/hooks";
 import {
@@ -167,65 +161,16 @@ const ExerciseTypeDetailsPage = () => {
     setEditError(null);
   }, [exerciseTypeId]);
 
-  const removeOptimisticExercise = (ctx?: {
-    exercisesQueryKey?: string[];
-    optimisticId?: string;
-  }) => {
-    if (!ctx?.exercisesQueryKey) return;
-
-    queryClient.setQueryData<Exercise[]>(ctx.exercisesQueryKey, (old) =>
-      old?.filter((exercise) => exercise.id !== ctx.optimisticId),
-    );
-    queryClient.invalidateQueries({ queryKey: ctx.exercisesQueryKey });
-  };
-
   const addMutation = useMutation({
     mutationFn: () =>
       addExerciseToCurrentWorkout({
         exercise_type_id: Number(exerciseTypeId),
       }),
-    onMutate: async () => {
+    onMutate: () => {
       // Clear any previous error
       setAddExerciseError(null);
-      if (!exerciseType) return {};
-
-      const activeWorkout = getActiveWorkout(
-        getCachedWorkouts(
-          queryClient.getQueryData<WorkoutsCache>(["workouts"]),
-        ),
-      );
-
-      if (!activeWorkout) return {};
-
-      const exercisesQueryKey = ["exercises", String(activeWorkout.id)];
-      // Without a cached list, the optimistic row would look like the whole workout.
-      if (!queryClient.getQueryData<Exercise[]>(exercisesQueryKey)) return {};
-
-      await queryClient.cancelQueries({ queryKey: exercisesQueryKey });
-
-      const now = new Date().toISOString();
-      const optimisticId = `optimistic-${now}-${exerciseType.id}`;
-      const optimisticExercise: Exercise = {
-        id: optimisticId,
-        client_key: optimisticId,
-        timestamp: now,
-        notes: null,
-        exercise_type_id: exerciseType.id,
-        workout_id: activeWorkout.id,
-        created_at: now,
-        updated_at: now,
-        exercise_type: exerciseType,
-        exercise_sets: [],
-      };
-
-      queryClient.setQueryData<Exercise[]>(
-        exercisesQueryKey,
-        (old) => old && [...old, optimisticExercise],
-      );
-
-      return { exercisesQueryKey, optimisticId };
     },
-    onSuccess: (workout, _vars, ctx) => {
+    onSuccess: (workout) => {
       navigate(`/workouts/${workout.id}`, {
         state: { scrollToBottomOnLoad: true },
       });
@@ -236,14 +181,11 @@ const ExerciseTypeDetailsPage = () => {
         queryKey: ["exercises", workout.id.toString()],
       });
 
-      // The server picks the workout, which may not be the one we guessed.
-      if (ctx?.exercisesQueryKey?.[1] !== workout.id.toString()) {
-        removeOptimisticExercise(ctx);
-      }
+      // The server may have created this workout.
+      queryClient.invalidateQueries({ queryKey: ["workouts"] });
     },
-    onError: (error, _vars, ctx) => {
+    onError: (error) => {
       console.error("Failed to add exercise to workout:", error);
-      removeOptimisticExercise(ctx);
       setAddExerciseError(
         error instanceof Error
           ? error.message
