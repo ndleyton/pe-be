@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -69,6 +70,15 @@ def _extract_metrics_payload(prompt: str):
     return recap_module.json.loads(metrics_json)
 
 
+def _prior(max_weight, volume, *, all_time_max=None, excluded=0):
+    return {
+        "maxWeight": Decimal(max_weight),
+        "totalVolume": Decimal(volume),
+        "loadExcludedSets": excluded,
+        "allTimeMaxWeight": Decimal(all_time_max or max_weight),
+    }
+
+
 def _build_exercise(
     *,
     notes=None,
@@ -135,20 +145,8 @@ async def test_generate_recap_records_langfuse_trace_and_saves(monkeypatch, stri
     async def fake_get_exercises_for_workout(session, workout_id):
         return [exercise]
 
-    async def fake_get_exercise_type_stats(
-        session, exercise_type_id, user_id, **kwargs
-    ):
-        return {
-            "sessions": [
-                {
-                    "workoutId": 1,
-                    "date": "2026-04-02",
-                    "maxWeight": 160,
-                    "totalVolume": 900,
-                    "sideBreakdown": {"both": {"maxWeight": 160, "totalVolume": 900}},
-                }
-            ]
-        }
+    async def fake_get_prior_side_stats(session, exercise_type_ids, user_id, workout):
+        return {10: {"intensityUnit": None, "sides": {"both": _prior(160, 900)}}}
 
     def fake_client_factory(*, api_key):
         client = _FakeClient(
@@ -167,9 +165,7 @@ async def test_generate_recap_records_langfuse_trace_and_saves(monkeypatch, stri
     monkeypatch.setattr(
         recap_module, "get_exercises_for_workout", fake_get_exercises_for_workout
     )
-    monkeypatch.setattr(
-        recap_module, "get_exercise_type_stats", fake_get_exercise_type_stats
-    )
+    monkeypatch.setattr(recap_module, "get_prior_side_stats", fake_get_prior_side_stats)
     monkeypatch.setattr(recap_module.genai, "Client", fake_client_factory)
     trace_calls = []
     real_start_trace = recap_module.start_langfuse_trace
@@ -225,24 +221,12 @@ async def test_generate_recap_converts_current_metrics_into_prompt_display_unit(
     async def fake_get_exercises_for_workout(session, workout_id):
         return [exercise]
 
-    async def fake_get_exercise_type_stats(
-        session, exercise_type_id, user_id, **kwargs
-    ):
+    async def fake_get_prior_side_stats(session, exercise_type_ids, user_id, workout):
         return {
-            "sessions": [
-                {
-                    "workoutId": 1,
-                    "date": "2026-04-02",
-                    "maxWeight": 100,
-                    "totalVolume": 600,
-                    "sideBreakdown": {"both": {"maxWeight": 100, "totalVolume": 600}},
-                }
-            ],
-            "intensityUnit": {
-                "id": 1,
-                "name": "Kilograms",
-                "abbreviation": "kg",
-            },
+            10: {
+                "intensityUnit": {"abbreviation": "kg"},
+                "sides": {"both": _prior(100, 600)},
+            }
         }
 
     def fake_client_factory(*, api_key):
@@ -260,9 +244,7 @@ async def test_generate_recap_converts_current_metrics_into_prompt_display_unit(
     monkeypatch.setattr(
         recap_module, "get_exercises_for_workout", fake_get_exercises_for_workout
     )
-    monkeypatch.setattr(
-        recap_module, "get_exercise_type_stats", fake_get_exercise_type_stats
-    )
+    monkeypatch.setattr(recap_module, "get_prior_side_stats", fake_get_prior_side_stats)
     monkeypatch.setattr(recap_module.genai, "Client", fake_client_factory)
 
     recap = await WorkoutRecapService.generate_recap(session, 11, 42)
@@ -295,10 +277,8 @@ async def test_generate_recap_updates_langfuse_on_error(monkeypatch, strict):
     async def fake_get_exercises_for_workout(session, workout_id):
         return [_build_exercise()]
 
-    async def fake_get_exercise_type_stats(
-        session, exercise_type_id, user_id, **kwargs
-    ):
-        return {"sessions": []}
+    async def fake_get_prior_side_stats(session, exercise_type_ids, user_id, workout):
+        return {}
 
     def fake_client_factory(*, api_key):
         return _FakeClient(error=RuntimeError("quota exceeded"), api_key=api_key)
@@ -313,9 +293,7 @@ async def test_generate_recap_updates_langfuse_on_error(monkeypatch, strict):
     monkeypatch.setattr(
         recap_module, "get_exercises_for_workout", fake_get_exercises_for_workout
     )
-    monkeypatch.setattr(
-        recap_module, "get_exercise_type_stats", fake_get_exercise_type_stats
-    )
+    monkeypatch.setattr(recap_module, "get_prior_side_stats", fake_get_prior_side_stats)
     monkeypatch.setattr(recap_module.genai, "Client", fake_client_factory)
 
     if strict:
@@ -359,8 +337,8 @@ async def test_strict_recap_does_not_save_unavailable_generation(monkeypatch, fa
     )
     monkeypatch.setattr(
         recap_module,
-        "get_exercise_type_stats",
-        AsyncMock(return_value={"sessions": []}),
+        "get_prior_side_stats",
+        AsyncMock(return_value={}),
     )
     monkeypatch.setattr(
         WorkoutRecapService, "_get_langfuse_client", staticmethod(lambda: None)
@@ -401,26 +379,15 @@ async def test_recap_compares_records_only_with_same_side_history(
     ]
     client = _FakeClient(response_text="Recap")
 
-    # The most recent overall session is left-only. The most recent right
-    # session is lighter than an older right record. Current/future sessions
-    # must never become historical baselines.
-    def prior(workout_id, date, side, weight):
-        return {
-            "workoutId": workout_id,
-            "date": date,
-            "maxWeight": weight,
-            "totalVolume": weight * 6,
-            "sideBreakdown": {side: {"maxWeight": weight, "totalVolume": weight * 6}},
-        }
-
+    # The most recent right session is lighter than an older right record.
     stats = {
-        "sessions": [
-            prior(1, "2026-03-30T00:00:00+00:00", "right", 40),
-            prior(2, "2026-03-31T00:00:00+00:00", "right", 25),
-            prior(3, "2026-04-02T00:00:00+00:00", "left", 20),
-            prior(7, "2026-04-03T00:00:00+00:00", "right", current_weight),
-            prior(8, "2026-04-04T00:00:00+00:00", "right", 90),
-        ],
+        10: {
+            "intensityUnit": None,
+            "sides": {
+                "right": _prior(25, 150, all_time_max=40),
+                "left": _prior(20, 120),
+            },
+        }
     }
     monkeypatch.setattr(settings, "GOOGLE_AI_KEY", "test-key")
     monkeypatch.setattr(WorkoutRecapService, "_get_langfuse_client", lambda: None)
@@ -432,7 +399,7 @@ async def test_recap_compares_records_only_with_same_side_history(
         recap_module, "get_exercises_for_workout", AsyncMock(return_value=exercises)
     )
     monkeypatch.setattr(
-        recap_module, "get_exercise_type_stats", AsyncMock(return_value=stats)
+        recap_module, "get_prior_side_stats", AsyncMock(return_value=stats)
     )
 
     await WorkoutRecapService.generate_recap(SimpleNamespace(commit=AsyncMock()), 7, 42)
@@ -479,14 +446,10 @@ async def test_recap_excludes_invalid_loads_but_retains_completed_counts(
     if include_valid:
         exercises.append(_build_exercise(intensity=5, side="left"))
     stats = {
-        "intensityUnit": {"abbreviation": "kg"},
-        "sessions": [
-            {
-                "workoutId": 1,
-                "date": "2026-04-02",
-                "sideBreakdown": {"left": {"maxWeight": 10, "totalVolume": 60}},
-            }
-        ],
+        10: {
+            "intensityUnit": {"abbreviation": "kg"},
+            "sides": {"left": _prior(10, 60)},
+        }
     }
     client = _FakeClient(response_text="Recap")
     monkeypatch.setattr(settings, "GOOGLE_AI_KEY", "test-key")
@@ -499,7 +462,7 @@ async def test_recap_excludes_invalid_loads_but_retains_completed_counts(
         recap_module, "get_exercises_for_workout", AsyncMock(return_value=exercises)
     )
     monkeypatch.setattr(
-        recap_module, "get_exercise_type_stats", AsyncMock(return_value=stats)
+        recap_module, "get_prior_side_stats", AsyncMock(return_value=stats)
     )
 
     await WorkoutRecapService.generate_recap(SimpleNamespace(commit=AsyncMock()), 7, 42)
@@ -534,20 +497,10 @@ async def test_recap_suppresses_volume_comparison_when_previous_loads_excluded(
     )
     exercises = [_build_exercise(intensity=5, side="left")]
     stats = {
-        "intensityUnit": {"abbreviation": "kg"},
-        "sessions": [
-            {
-                "workoutId": 1,
-                "date": "2026-04-02",
-                "sideBreakdown": {
-                    "left": {
-                        "maxWeight": 1,
-                        "totalVolume": 1,
-                        "loadExcludedSets": previous_excluded,
-                    }
-                },
-            }
-        ],
+        10: {
+            "intensityUnit": {"abbreviation": "kg"},
+            "sides": {"left": _prior(1, 1, excluded=previous_excluded)},
+        }
     }
     client = _FakeClient(response_text="Recap")
     monkeypatch.setattr(settings, "GOOGLE_AI_KEY", "test-key")
@@ -560,7 +513,7 @@ async def test_recap_suppresses_volume_comparison_when_previous_loads_excluded(
         recap_module, "get_exercises_for_workout", AsyncMock(return_value=exercises)
     )
     monkeypatch.setattr(
-        recap_module, "get_exercise_type_stats", AsyncMock(return_value=stats)
+        recap_module, "get_prior_side_stats", AsyncMock(return_value=stats)
     )
 
     await WorkoutRecapService.generate_recap(SimpleNamespace(commit=AsyncMock()), 7, 42)

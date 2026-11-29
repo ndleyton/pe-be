@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from opentelemetry import trace
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, case, delete, desc, func, or_, select, true, update
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import aliased, joinedload, selectinload
 from sqlalchemy.exc import IntegrityError
 from thefuzz import process, fuzz
 
@@ -1185,7 +1185,7 @@ async def get_exercise_type_stats(
             Exercise.deleted_at.is_(None),
             Workout.owner_id == user_id,
         )
-        .order_by(Exercise.created_at.desc())
+        .order_by(Exercise.created_at.desc(), Exercise.id.desc())
     )
     exercises = exercises_result.unique().scalars().all()
 
@@ -1592,6 +1592,173 @@ async def get_exercise_type_stats(
         if stats_intensity_unit
         else None,
     }
+
+
+async def get_prior_side_stats(
+    session: AsyncSession,
+    exercise_type_ids: list[int],
+    user_id: int,
+    workout: Workout,
+) -> Dict[int, Dict[str, Any]]:
+    """Get display units and per-side history before a workout, batched by type.
+
+    Follows the unit and exclusion rules of get_exercise_type_stats (metrics v2).
+    """
+    types_result = await session.execute(
+        select(ExerciseType.id, ExerciseType.default_intensity_unit).where(
+            ExerciseType.id.in_(exercise_type_ids),
+            _exercise_type_visibility_clause(user_id=user_id, is_admin=False),
+        )
+    )
+    unit_id_by_type = {row.id: row.default_intensity_unit for row in types_result}
+    if not unit_id_by_type:
+        return {}
+    units_by_id = {unit.id: unit for unit in await get_intensity_units(session)}
+
+    types_without_unit = [
+        type_id for type_id, unit_id in unit_id_by_type.items() if unit_id is None
+    ]
+    if types_without_unit:
+        fallback_result = await session.execute(
+            select(Exercise.exercise_type_id, ExerciseSet.intensity_unit_id)
+            .distinct(Exercise.exercise_type_id)
+            .join(Workout, Exercise.workout_id == Workout.id)
+            .join(ExerciseSet, ExerciseSet.exercise_id == Exercise.id)
+            .where(
+                Exercise.exercise_type_id.in_(types_without_unit),
+                Exercise.deleted_at.is_(None),
+                ExerciseSet.deleted_at.is_(None),
+                Workout.owner_id == user_id,
+            )
+            .order_by(
+                Exercise.exercise_type_id,
+                Exercise.created_at.desc(),
+                Exercise.id.desc(),
+                ExerciseSet.position,
+                ExerciseSet.id,
+            )
+        )
+        unit_id_by_type.update(
+            (row.exercise_type_id, row.intensity_unit_id) for row in fallback_result
+        )
+
+    stats: Dict[int, Dict[str, Any]] = {}
+    for type_id, unit_id in unit_id_by_type.items():
+        unit = units_by_id.get(unit_id)
+        stats[type_id] = {
+            "intensityUnit": {"abbreviation": unit.abbreviation} if unit else None,
+            "sides": {},
+        }
+
+    performed_at = func.coalesce(Workout.start_time, Workout.created_at)
+    prior = (
+        select(
+            Exercise.exercise_type_id,
+            func.coalesce(ExerciseSet.side, "both").label("side"),
+            performed_at.label("performed_at"),
+            Exercise.workout_id,
+            ExerciseSet.reps,
+            ExerciseSet.intensity,
+            ExerciseSet.intensity_unit_id,
+            ExerciseSet.canonical_intensity,
+            ExerciseSet.canonical_intensity_unit_id,
+        )
+        .join(Workout, Exercise.workout_id == Workout.id)
+        .join(ExerciseSet, ExerciseSet.exercise_id == Exercise.id)
+        .where(
+            Exercise.exercise_type_id.in_(unit_id_by_type),
+            Exercise.deleted_at.is_(None),
+            ExerciseSet.deleted_at.is_(None),
+            ExerciseSet.done.is_(True),
+            Workout.owner_id == user_id,
+            # Its stored start time may move earlier after the recap loads it.
+            Workout.id != workout.id,
+            performed_at < (workout.start_time or workout.created_at),
+        )
+        .subquery()
+    )
+    # Rows expose the attributes _get_stats_intensity_value reads from a set.
+    set_unit = aliased(IntensityUnit, name="intensity_unit")
+
+    def display_value(row) -> Optional[Decimal]:
+        unit = units_by_id.get(unit_id_by_type[row.exercise_type_id])
+        if row.intensity is None or not are_intensity_units_compatible(
+            row.intensity_unit, unit
+        ):
+            return None
+        return _get_stats_intensity_value(
+            row, intensity_units_by_id=units_by_id, stats_intensity_unit=unit
+        )
+
+    # Rank only here: a window in the shared subquery would block filter pushdown.
+    ranked = select(
+        prior,
+        func.dense_rank()
+        .over(
+            partition_by=(prior.c.exercise_type_id, prior.c.side),
+            order_by=(prior.c.performed_at.desc(), prior.c.workout_id.desc()),
+        )
+        .label("session_rank"),
+    ).subquery()
+    latest_result = await session.execute(
+        select(
+            ranked.c.exercise_type_id,
+            ranked.c.side,
+            ranked.c.reps,
+            ranked.c.intensity,
+            ranked.c.canonical_intensity,
+            ranked.c.canonical_intensity_unit_id,
+            set_unit,
+        )
+        .join(set_unit, set_unit.id == ranked.c.intensity_unit_id)
+        .where(ranked.c.session_rank == 1)
+    )
+    for row in latest_result:
+        side_stats = stats[row.exercise_type_id]["sides"].setdefault(
+            row.side,
+            {
+                "maxWeight": Decimal("0"),
+                "totalVolume": Decimal("0"),
+                "loadExcludedSets": 0,
+                "allTimeMaxWeight": Decimal("0"),
+            },
+        )
+        value = display_value(row)
+        if value is None:
+            side_stats["loadExcludedSets"] += 1
+            continue
+        side_stats["maxWeight"] = max(side_stats["maxWeight"], value)
+        side_stats["totalVolume"] += value * (row.reps or 0)
+
+    # Conversion is monotonic, so each stored unit's maximum can be converted
+    # afterwards instead of converting every historical set.
+    max_result = await session.execute(
+        select(
+            prior.c.exercise_type_id,
+            prior.c.side,
+            prior.c.canonical_intensity_unit_id,
+            func.max(prior.c.intensity).label("intensity"),
+            func.max(prior.c.canonical_intensity).label("canonical_intensity"),
+            set_unit,
+        )
+        .join(set_unit, set_unit.id == prior.c.intensity_unit_id)
+        .where(prior.c.intensity.is_not(None))
+        .group_by(
+            prior.c.exercise_type_id,
+            prior.c.side,
+            prior.c.canonical_intensity_unit_id,
+            prior.c.canonical_intensity.is_(None),
+            set_unit.id,
+        )
+    )
+    for row in max_result:
+        value = display_value(row)
+        # A concurrent commit between the two reads can add an unseen side.
+        side_stats = stats[row.exercise_type_id]["sides"].get(row.side)
+        if value is not None and side_stats is not None:
+            side_stats["allTimeMaxWeight"] = max(side_stats["allTimeMaxWeight"], value)
+
+    return stats
 
 
 async def soft_delete_exercise(session: AsyncSession, exercise_id: int) -> bool:

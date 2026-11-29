@@ -10,7 +10,7 @@ from langfuse import Langfuse
 from src.core.config import settings
 from src.core.llm_tracing import get_langfuse_client, start_langfuse_trace
 from src.workouts.crud import get_workout_by_id
-from src.exercises.crud import get_exercise_type_stats, get_exercises_for_workout
+from src.exercises.crud import get_exercises_for_workout, get_prior_side_stats
 from src.exercises.intensity_units import (
     are_intensity_units_compatible,
     convert_intensity_value,
@@ -100,11 +100,13 @@ class WorkoutRecapService:
         for exercise in exercises:
             exercises_by_type.setdefault(exercise.exercise_type_id, []).append(exercise)
 
-        for exercise_type_exercises in exercises_by_type.values():
+        stats_by_type = await get_prior_side_stats(
+            session, list(exercises_by_type), user_id, workout
+        )
+
+        for exercise_type_id, exercise_type_exercises in exercises_by_type.items():
             exercise = exercise_type_exercises[0]
-            stats = await get_exercise_type_stats(
-                session, exercise.exercise_type_id, user_id, metrics_version=2
-            )
+            stats = stats_by_type.get(exercise_type_id, {})
 
             # Current session stats
             current_sets = [
@@ -162,15 +164,7 @@ class WorkoutRecapService:
                 )
 
                 # Compare only earlier sessions with measurements for this side.
-                prior_sessions = [
-                    item["sideBreakdown"][side]
-                    for item in stats.get("sessions", [])
-                    if side in item.get("sideBreakdown", {})
-                    and item["workoutId"] != workout.id
-                    and item["date"]
-                    < (workout.start_time or workout.created_at).isoformat()
-                ]
-                prev_session = prior_sessions[-1] if prior_sessions else None
+                prev_session = stats.get("sides", {}).get(side)
 
                 metric = {
                     "exercise_name": exercise.exercise_type.name,
@@ -215,25 +209,27 @@ class WorkoutRecapService:
 
                 if prev_session:
                     metric["previous"] = {
-                        "max_intensity": prev_session["maxWeight"],
-                        "volume": prev_session["totalVolume"],
+                        "max_intensity": WorkoutRecapService._serialize_metric_value(
+                            prev_session["maxWeight"]
+                        ),
+                        "volume": WorkoutRecapService._serialize_metric_value(
+                            prev_session["totalVolume"]
+                        ),
                     }
                     # A weight PR must exceed all earlier records for this side.
-                    previous_max = max(
-                        Decimal(str(item["maxWeight"])) for item in prior_sessions
-                    )
-                    if top_set is not None and current_top_intensity > previous_max:
+                    if (
+                        top_set is not None
+                        and current_top_intensity > prev_session["allTimeMaxWeight"]
+                    ):
                         metric["is_pr"] = True
                     # Volume is comparable only when neither side omitted any loads.
-                    volume_comparable = not excluded_sets and not prev_session.get(
-                        "loadExcludedSets"
+                    volume_comparable = (
+                        not excluded_sets and not prev_session["loadExcludedSets"]
                     )
                     if not volume_comparable:
                         metric["volume_comparison_unavailable"] = True
                         metric["previous"].pop("volume", None)
-                    elif current_total_volume > Decimal(
-                        str(prev_session["totalVolume"])
-                    ):
+                    elif current_total_volume > prev_session["totalVolume"]:
                         metric["volume_increased"] = True
                 else:
                     metric["is_new_side"] = True

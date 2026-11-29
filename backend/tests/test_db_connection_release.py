@@ -124,8 +124,8 @@ async def test_recap_releases_connection_and_rechecks_workout(
     )
     monkeypatch.setattr(
         recap_module,
-        "get_exercise_type_stats",
-        AsyncMock(return_value={"sessions": []}),
+        "get_prior_side_stats",
+        AsyncMock(return_value={}),
     )
     monkeypatch.setattr(
         recap_module.WorkoutRecapService,
