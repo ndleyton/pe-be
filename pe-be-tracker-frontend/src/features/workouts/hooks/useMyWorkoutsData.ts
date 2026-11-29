@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { useGuestStore, useAuthStore } from "@/stores";
 import { getMyWorkouts } from "../api";
+import type { WorkoutsCache } from "../lib/workoutsCache";
 import { type Workout } from "../types";
 import { getCurrentUTCTimestamp } from "@/utils/date";
 
@@ -55,9 +56,7 @@ export const useMyWorkoutsData = () => {
       }
 
       if (sequenceCursorsRef.current === null) {
-        const cachedData = queryClient.getQueryData<{
-          pageParams?: Array<number | undefined>;
-        }>(["workouts"]);
+        const cachedData = queryClient.getQueryData<WorkoutsCache>(["workouts"]);
         const initialCursors = new Set<number>();
         if (Array.isArray(cachedData?.pageParams)) {
           for (const param of cachedData.pageParams) {

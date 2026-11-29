@@ -8,18 +8,20 @@ export const updateWorkoutInCache = (
   workoutId: Workout["id"],
   update: (workout: Workout) => Workout,
 ): WorkoutsCache | undefined =>
-  cache && {
-    ...cache,
-    pages: cache.pages.map((page) =>
-      Array.isArray(page?.data)
-        ? {
-            ...page,
-            data: page.data.map((workout) =>
-              String(workout.id) === String(workoutId)
-                ? update(workout)
-                : workout,
-            ),
-          }
-        : page,
-    ),
-  };
+  Array.isArray(cache?.pages)
+    ? {
+        ...cache,
+        pages: cache.pages.map((page) =>
+          Array.isArray(page?.data)
+            ? {
+                ...page,
+                data: page.data.map((workout) =>
+                  String(workout.id) === String(workoutId)
+                    ? update(workout)
+                    : workout,
+                ),
+              }
+            : page,
+        ),
+      }
+    : cache;
