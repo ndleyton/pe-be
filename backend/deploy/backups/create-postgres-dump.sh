@@ -2,19 +2,7 @@
 set -euo pipefail
 
 BACKUP_CONFIG_FILE="${BACKUP_CONFIG_FILE:-/root/.config/pe-be-backup.env}"
-APP_DIR="${APP_DIR:-/srv/pe-be}"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
-ENV_FILE="${ENV_FILE:-$APP_DIR/backend/.env.production}"
-
-if [[ ! -f "$ENV_FILE" ]]; then
-  echo "Missing env file: $ENV_FILE" >&2
-  exit 1
-fi
-
-set -a
-# shellcheck disable=SC1090
-source "$ENV_FILE"
-set +a
 
 if [[ -f "$BACKUP_CONFIG_FILE" ]]; then
   set -a
@@ -29,9 +17,6 @@ ENCRYPTION_MODE="${ENCRYPTION_MODE:-gpg-passphrase}"
 PASSPHRASE_FILE="${PASSPHRASE_FILE:-/root/.config/pe-be-backup-passphrase}"
 GPG_RECIPIENT="${GPG_RECIPIENT:-}"
 
-: "${POSTGRES_DB:?POSTGRES_DB is required in $ENV_FILE}"
-: "${POSTGRES_USER:?POSTGRES_USER is required in $ENV_FILE}"
-
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 
@@ -45,14 +30,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cd "$APP_DIR"
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 
+# Use the container's own POSTGRES_*: .env.production values are not shell-safe to source.
+# shellcheck disable=SC2016
 docker compose -f "$COMPOSE_FILE" exec -T db \
-  pg_dump \
-    --username "$POSTGRES_USER" \
-    --dbname "$POSTGRES_DB" \
-    --format custom \
-    --no-owner \
+  sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner' \
   > "$plain_dump"
 
 if [[ ! -s "$plain_dump" ]]; then
