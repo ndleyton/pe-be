@@ -1,6 +1,7 @@
-# RFC 0007: Routine Programs and Ordered Routine Collections
+# RFC 0016: Routine Programs and Ordered Routine Collections
 
-- Status: Proposed
+- Status: Implemented (core)
+- Formerly: RFC 0007 (renumbered; the number was used twice)
 - Date: 2026-05-03
 - Owners: Backend / Frontend
 

@@ -1,6 +1,6 @@
 # RFC 0014 — A shared exercise catalog for guests and signed-in users
 
-**Status** Proposed · **Date** 2026-11-17 · **Scope** Exercise discovery, guest workout logging, and Google sign-in
+**Status** Partially implemented · **Date** 2026-11-17 · **Scope** Exercise discovery, guest workout logging, and Google sign-in
 
 ## Product decision
 

@@ -1,6 +1,6 @@
 # RFC 0007: Exercise Type Candidate Image Uploads
 
-- Status: Proposed
+- Status: Implemented (core upload and review flow)
 - Date: 2026-04-27
 - Owners: Backend / Frontend / Platform
 

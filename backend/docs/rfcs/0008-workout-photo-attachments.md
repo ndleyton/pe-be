@@ -1,6 +1,6 @@
 # RFC 0008: Workout Photo Attachments
 
-- Status: Proposed
+- Status: Implemented
 - Date: 2026-05-15
 - Owners: Backend / Frontend
 

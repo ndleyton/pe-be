@@ -1,6 +1,6 @@
 # RFC 0006: Public User Profiles and Workout-to-Routine Reuse
 
-- Status: Proposed
+- Status: Implemented (core profile, activity and reuse flows)
 - Date: 2026-04-23
 - Owners: Backend / Frontend
 

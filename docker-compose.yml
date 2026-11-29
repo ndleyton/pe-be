@@ -36,7 +36,6 @@ services:
       - POSTGRES_DB=pe_be
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./backend/init.sql:/docker-entrypoint-initdb.d
     ports:
       - "5432:5432"
     healthcheck:
