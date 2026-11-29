@@ -57,7 +57,7 @@ Notes:
 Notes:
 - Frontend scripts assume `node_modules` is installed first.
 - `VITE_API_BASE_URL` is required.
-- Outside test mode, PostHog env vars are also required: `VITE_PUBLIC_POSTHOG_KEY` and `VITE_PUBLIC_POSTHOG_HOST`.
+- PostHog is optional: analytics are off unless both `VITE_PUBLIC_POSTHOG_KEY` and `VITE_PUBLIC_POSTHOG_HOST` are set.
 
 ## Architecture Notes
 

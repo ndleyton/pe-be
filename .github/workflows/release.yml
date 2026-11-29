@@ -17,6 +17,7 @@ jobs:
   create-release:
     runs-on: ubuntu-latest
     outputs:
+      release_id: ${{ steps.create_release.outputs.release_id }}
       upload_url: ${{ steps.create_release.outputs.upload_url }}
       version: ${{ steps.get_version.outputs.version }}
 
@@ -33,12 +34,13 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        upload_url=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+        outputs=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
           -f tag_name="$GITHUB_REF_NAME" \
           -f name="Release $GITHUB_REF_NAME" \
           -F generate_release_notes=true \
-          --jq .upload_url)
-        echo "upload_url=$upload_url" >> "$GITHUB_OUTPUT"
+          -F draft=true \
+          --jq '"release_id=\(.id)", "upload_url=\(.upload_url)"')
+        echo "$outputs" >> "$GITHUB_OUTPUT"
 
   build-and-release:
     runs-on: ${{ fromJSON(vars.HEAVY_RUNNER_LABELS_JSON != '' && vars.HEAVY_RUNNER_LABELS_JSON || '["ubuntu-latest"]') }}
@@ -68,6 +70,10 @@ jobs:
 
     - name: Build frontend
       working-directory: ./pe-be-tracker-frontend
+      env:
+        VITE_API_BASE_URL: /api/v1
+        VITE_APP_VERSION: ${{ needs.create-release.outputs.version }}
+        VITE_ENVIRONMENT: production
       run: pnpm run build
 
     - name: Package frontend build
@@ -77,25 +83,30 @@ jobs:
         cd ../..
 
     # Build Backend
-    - name: Setup Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.11'
-
-    - name: Setup uv
-      uses: astral-sh/setup-uv@v4
-
-    - name: Build backend (sdist/wheel)
-      working-directory: ./backend
-      run: |
-        uvx build
-
     - name: Build Docker image
       run: |
         docker build -t pe-be-backend:${{ needs.create-release.outputs.version }} ./backend
         docker save pe-be-backend:${{ needs.create-release.outputs.version }} | gzip > backend-${{ needs.create-release.outputs.version }}.tar.gz
 
     # Upload Release Assets
+    # Re-uploading an existing name fails, so clear leftovers from a failed attempt.
+    - name: Delete assets from a previous attempt
+      uses: actions/github-script@v8
+      env:
+        RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        VERSION: ${{ needs.create-release.outputs.version }}
+      with:
+        script: |
+          const { RELEASE_ID, VERSION } = process.env;
+          const params = { ...context.repo, release_id: RELEASE_ID };
+          const { data: release } = await github.rest.repos.getRelease(params);
+          if (!release.draft) throw new Error("Release is already published; not replacing its assets.");
+          const names = [`frontend-${VERSION}.tar.gz`, `backend-${VERSION}.tar.gz`];
+          const { data: assets } = await github.rest.repos.listReleaseAssets(params);
+          for (const asset of assets.filter(({ name }) => names.includes(name))) {
+            await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: asset.id });
+          }
+
     - name: Upload Frontend Build
       uses: actions/upload-release-asset@v1
       env:
@@ -115,6 +126,18 @@ jobs:
         asset_path: ./backend-${{ needs.create-release.outputs.version }}.tar.gz
         asset_name: backend-${{ needs.create-release.outputs.version }}.tar.gz
         asset_content_type: application/gzip
+
+  # Publish by ID: a re-run can leave several drafts with the same tag.
+  publish-release:
+    runs-on: ubuntu-latest
+    needs: [create-release, build-and-release]
+
+    steps:
+    - name: Publish Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+      run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false --silent
 
   # Releases publish artifacts only. Render deploys the frontend from main;
   # the backend is deployed manually through deploy-vps.yml.
