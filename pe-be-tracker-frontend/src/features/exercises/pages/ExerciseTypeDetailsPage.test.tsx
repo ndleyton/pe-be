@@ -1,10 +1,19 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 
 import { render } from "@/test/testUtils";
-import { makeExerciseType, makeMuscle, makeMuscleGroup } from "@/test/fixtures";
+import { addExerciseToCurrentWorkout } from "@/features/workouts";
+import {
+  makeExercise,
+  makeExerciseType,
+  makeMuscle,
+  makeMuscleGroup,
+  makeOngoingWorkout,
+  makeWorkoutsCache,
+} from "@/test/fixtures";
 import ExerciseTypeDetailsPage from "./ExerciseTypeDetailsPage";
 import {
   getExerciseTypeById,
@@ -540,5 +549,79 @@ describe("ExerciseTypeDetailsPage", () => {
       "Only signed-in users can use Personal Bestie.",
     );
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  describe("adding to the current workout", () => {
+    const older = makeOngoingWorkout({ id: 5, start_time: "2024-01-01T08:00:00Z" });
+    const active = makeOngoingWorkout({ id: 7, start_time: "2024-01-02T08:00:00Z" });
+    const existing = makeExercise({ id: 1, workout_id: 7 });
+
+    const addExercise = async (cachedExercises?: typeof existing[]) => {
+      mockGetExerciseTypeById.mockResolvedValue(
+        makeExerciseType({ id: 12, status: "released", images: [] }),
+      );
+      let settle!: { resolve: (value: unknown) => void; reject: (error: Error) => void };
+      vi.mocked(addExerciseToCurrentWorkout).mockReturnValue(
+        new Promise((resolve, reject) => {
+          settle = { resolve, reject };
+        }),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      });
+      queryClient.setQueryData(["workouts"], makeWorkoutsCache([active], [older]));
+      if (cachedExercises) {
+        queryClient.setQueryData(["exercises", "7"], cachedExercises);
+      }
+
+      render(<ExerciseTypeDetailsPage />, { queryClient });
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^add/i }),
+      );
+      await waitFor(() => expect(addExerciseToCurrentWorkout).toHaveBeenCalled());
+      return { queryClient, settle };
+    };
+
+    it("appends to the latest open workout and rolls back on error", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { queryClient, settle } = await addExercise([existing]);
+
+      expect(queryClient.getQueryData(["exercises", "7"])).toEqual([
+        existing,
+        expect.objectContaining({ exercise_type_id: 12, workout_id: 7 }),
+      ]);
+      expect(queryClient.getQueryData(["exercises", "5"])).toBeUndefined();
+
+      await act(async () => settle.reject(new Error("failed")));
+      await waitFor(() =>
+        expect(queryClient.getQueryData(["exercises", "7"])).toEqual([existing]),
+      );
+      consoleError.mockRestore();
+    });
+
+    it("rolls back when the server adds to a different workout", async () => {
+      const { queryClient, settle } = await addExercise([existing]);
+      expect(queryClient.getQueryData(["exercises", "7"])).toHaveLength(2);
+
+      await act(async () => settle.resolve(makeOngoingWorkout({ id: 8 })));
+      await waitFor(() =>
+        expect(queryClient.getQueryData(["exercises", "7"])).toEqual([existing]),
+      );
+    });
+
+    it("keeps the row and marks the list stale when the guess was right", async () => {
+      const { queryClient, settle } = await addExercise([existing]);
+
+      await act(async () => settle.resolve(active));
+      await waitFor(() =>
+        expect(queryClient.getQueryState(["exercises", "7"])?.isInvalidated).toBe(true),
+      );
+      expect(queryClient.getQueryData(["exercises", "7"])).toHaveLength(2);
+    });
+
+    it("does not create a partial list when exercises are not cached", async () => {
+      const { queryClient } = await addExercise();
+      expect(queryClient.getQueryData(["exercises", "7"])).toBeUndefined();
+    });
   });
 });

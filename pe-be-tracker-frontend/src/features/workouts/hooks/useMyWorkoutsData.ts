@@ -3,26 +3,11 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { useGuestStore, useAuthStore } from "@/stores";
 import { getMyWorkouts } from "../api";
+import { getActiveWorkout, getCachedWorkouts } from "../lib/workoutsCache";
 import { type Workout } from "../types";
 import { getCurrentUTCTimestamp } from "@/utils/date";
 
 const WORKOUTS_PAGE_SIZE = 25;
-
-const getActiveWorkout = (workouts: Workout[]): Workout | null =>
-  workouts.reduce<Workout | null>((activeWorkout, workout) => {
-    if (workout.end_time) {
-      return activeWorkout;
-    }
-
-    if (!activeWorkout) {
-      return workout;
-    }
-
-    return new Date(workout.start_time).getTime()
-      > new Date(activeWorkout.start_time).getTime()
-      ? workout
-      : activeWorkout;
-  }, null);
 
 export const useMyWorkoutsData = () => {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
@@ -109,12 +94,7 @@ export const useMyWorkoutsData = () => {
     }
 
     if (assumeAuthenticated) {
-      if (!serverWorkoutsResponse?.pages) {
-        return [];
-      }
-      return serverWorkoutsResponse.pages.flatMap((page) =>
-        Array.isArray(page?.data) ? page.data : []
-      );
+      return getCachedWorkouts(serverWorkoutsResponse);
     }
 
     return guestWorkouts.map((gw) => ({

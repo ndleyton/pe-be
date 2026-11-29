@@ -7,6 +7,7 @@ import {
   makeExercise,
   makeExerciseType,
   makeWorkout,
+  makeWorkoutsCache,
 } from "@/test/fixtures";
 
 const mockNavigate = vi.fn();
@@ -84,8 +85,8 @@ vi.mock("@/stores", () => ({
 import api from "@/shared/api/client";
 import { useWorkoutExerciseActions } from "./useWorkoutExerciseActions";
 
-const createWrapper = () => {
-  const queryClient = new QueryClient({
+const createQueryClient = () =>
+  new QueryClient({
     defaultOptions: {
       queries: {
         retry: false,
@@ -96,10 +97,10 @@ const createWrapper = () => {
     },
   });
 
-  return ({ children }: { children: ReactNode }) => (
+const createWrapper = (queryClient = createQueryClient()) =>
+  ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
-};
 
 describe("useWorkoutExerciseActions", () => {
   beforeEach(() => {
@@ -142,6 +143,45 @@ describe("useWorkoutExerciseActions", () => {
       expect(mockNavigate).toHaveBeenCalledWith("/workouts");
     });
   });
+
+  it.each(["finish", "resume"] as const)(
+    "updates the paginated workouts cache on %s",
+    async (action) => {
+      const queryClient = createQueryClient();
+      const other = makeWorkout({ id: 200 });
+      const workout = makeWorkout({ id: 123 });
+      const updated = makeWorkout({ id: 123, name: "Updated" });
+      vi.mocked(api.patch).mockResolvedValue({ data: updated });
+      queryClient.setQueryData(["workouts"], makeWorkoutsCache([other], [workout]));
+
+      const { result } = renderHook(
+        () =>
+          useWorkoutExerciseActions({
+            exercises: [],
+            isAuthenticated: true,
+            onFinishModalClose: vi.fn(),
+            serverWorkout: workout,
+            showFinishModal: false,
+            workoutId: "123",
+          }),
+        { wrapper: createWrapper(queryClient) },
+      );
+
+      act(() => {
+        if (action === "finish") {
+          void result.current.handleFinishWorkout();
+        } else {
+          result.current.handleResumeWorkout();
+        }
+      });
+
+      await waitFor(() => {
+        expect(queryClient.getQueryData(["workouts"])).toEqual(
+          makeWorkoutsCache([other], [updated]),
+        );
+      });
+    },
+  );
 
   it("keeps the finish modal open and shows an error when the guest save fails", async () => {
     const closeFinishModal = vi.fn();

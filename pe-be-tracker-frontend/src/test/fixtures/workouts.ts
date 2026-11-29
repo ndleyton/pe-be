@@ -1,3 +1,4 @@
+import type { WorkoutsCache } from "@/features/workouts/lib/workoutsCache";
 import type { PaginatedWorkouts, Workout, WorkoutPhoto } from "@/features/workouts";
 
 const DEFAULT_START = "2024-01-01T08:00:00Z";
@@ -74,4 +75,9 @@ export const makePaginatedWorkouts = (
 ): PaginatedWorkouts => ({
   data: workouts,
   next_cursor,
+});
+
+export const makeWorkoutsCache = (...pages: Workout[][]): WorkoutsCache => ({
+  pages: pages.map((workouts) => makePaginatedWorkouts(workouts)),
+  pageParams: pages.map((_, index) => (index === 0 ? undefined : index)),
 });

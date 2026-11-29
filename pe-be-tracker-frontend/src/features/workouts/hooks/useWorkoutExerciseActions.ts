@@ -13,6 +13,10 @@ import {
   type ExerciseType,
 } from "@/features/exercises/api";
 import { EXERCISE_TYPE_MODAL_INITIAL_LIMIT } from "@/features/exercises/constants";
+import {
+  updateWorkoutInCache,
+  type WorkoutsCache,
+} from "@/features/workouts/lib/workoutsCache";
 import type { Workout } from "@/features/workouts/types";
 import { flushGuestPersist, useGuestStore } from "@/stores";
 import type { GuestExerciseType } from "@/stores";
@@ -55,26 +59,10 @@ const syncWorkoutInCache = (
 ) => {
   const id = workoutId ?? String(updatedWorkout.id);
   queryClient.setQueryData(["workout", id], updatedWorkout);
-  queryClient.setQueryData(
+  queryClient.setQueryData<WorkoutsCache | undefined>(
     ["workouts"],
-    (
-      current:
-        | { data: Workout[]; next_cursor?: number | null }
-        | undefined,
-    ) => {
-      if (!current?.data) {
-        return current;
-      }
-
-      return {
-        ...current,
-        data: current.data.map((workout) =>
-          String(workout.id) === String(updatedWorkout.id)
-            ? updatedWorkout
-            : workout,
-        ),
-      };
-    },
+    (current) =>
+      updateWorkoutInCache(current, updatedWorkout.id, () => updatedWorkout),
   );
   queryClient.invalidateQueries({ queryKey: ["workouts"] });
 };

@@ -2,17 +2,16 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { updateWorkout } from "@/features/workouts/api";
+import {
+  updateWorkoutInCache,
+  type WorkoutsCache,
+} from "@/features/workouts/lib/workoutsCache";
 import type { Workout } from "@/features/workouts/types";
 import { useGuestStore } from "@/stores";
 
-type WorkoutsResponse = {
-  data: Workout[];
-  next_cursor?: number | null;
-};
-
 type WorkoutNameUpdateContext = {
   previousWorkout?: Workout;
-  previousWorkouts?: WorkoutsResponse;
+  previousWorkouts?: WorkoutsCache;
 };
 
 export const useWorkoutNameUpdate = ({
@@ -59,7 +58,7 @@ export const useWorkoutNameUpdate = ({
       const previousWorkout =
         queryClient.getQueryData<Workout>(workoutQueryKey);
       const previousWorkouts =
-        queryClient.getQueryData<WorkoutsResponse>(workoutsQueryKey);
+        queryClient.getQueryData<WorkoutsCache>(workoutsQueryKey);
       const updatedAt = new Date().toISOString();
 
       queryClient.setQueryData<Workout | undefined>(
@@ -67,22 +66,14 @@ export const useWorkoutNameUpdate = ({
         (current) =>
           current ? { ...current, name, updated_at: updatedAt } : current,
       );
-      queryClient.setQueryData<WorkoutsResponse | undefined>(
+      queryClient.setQueryData<WorkoutsCache | undefined>(
         workoutsQueryKey,
-        (current) => {
-          if (!current?.data) {
-            return current;
-          }
-
-          return {
-            ...current,
-            data: current.data.map((workout) =>
-              String(workout.id) === String(workoutId)
-                ? { ...workout, name, updated_at: updatedAt }
-                : workout,
-            ),
-          };
-        },
+        (current) =>
+          updateWorkoutInCache(current, workoutId, (workout) => ({
+            ...workout,
+            name,
+            updated_at: updatedAt,
+          })),
       );
 
       return { previousWorkout, previousWorkouts };
@@ -108,22 +99,14 @@ export const useWorkoutNameUpdate = ({
       }
 
       queryClient.setQueryData(["workout", workoutId], updatedWorkout);
-      queryClient.setQueryData<WorkoutsResponse | undefined>(
+      queryClient.setQueryData<WorkoutsCache | undefined>(
         ["workouts"],
-        (current) => {
-          if (!current?.data) {
-            return current;
-          }
-
-          return {
-            ...current,
-            data: current.data.map((workout) =>
-              String(workout.id) === String(updatedWorkout.id)
-                ? updatedWorkout
-                : workout,
-            ),
-          };
-        },
+        (current) =>
+          updateWorkoutInCache(
+            current,
+            updatedWorkout.id,
+            () => updatedWorkout,
+          ),
       );
     },
     onSettled: () => {
