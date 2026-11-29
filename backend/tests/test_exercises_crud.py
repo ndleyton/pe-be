@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import event
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.core.errors import DomainValidationError
@@ -2030,6 +2030,18 @@ async def test_prior_side_stats_match_v2_stats_with_constant_queries(
 
     # Types, units and two history reads, plus the fallback unit when needed.
     assert len(statements) == (4 if type_count == 1 else 5)
+    if type_count > 1:
+        statements.clear()
+        event.listen(sync_engine, "before_cursor_execute", capture)
+        try:
+            hidden = await crud.get_prior_side_stats(
+                db_session, [exercise_types[-1].id], user.id, current
+            )
+        finally:
+            event.remove(sync_engine, "before_cursor_execute", capture)
+        assert hidden == {}
+        assert len(statements) == 1
+
     assert any(item["sides"] for item in actual.values())
     for exercise_type in exercise_types:
         expected = await crud.get_exercise_type_stats(
@@ -2083,3 +2095,83 @@ async def test_prior_side_stats_count_records_without_canonical_load(db_session)
         "loadExcludedSets": 0,
         "allTimeMaxWeight": 100,
     }
+
+
+async def test_prior_side_stats_exclude_current_workout_moved_earlier(db_session):
+    user = await _seed_user(db_session, "moved-prior@example.com")
+    workout_type = await _seed_workout_type(db_session, "Moved prior")
+    unit = await _seed_intensity_unit(db_session)
+    exercise_type = await _seed_exercise_type(
+        db_session, "Moved prior", default_intensity_unit=unit.id
+    )
+    date = datetime(2026, 4, 2, tzinfo=timezone.utc)
+    workout = await _seed_workout(db_session, user.id, workout_type.id, start_time=date)
+    exercise = await _seed_exercise(
+        db_session,
+        workout_id=workout.id,
+        exercise_type_id=exercise_type.id,
+        created_at=date,
+    )
+    row = await _seed_exercise_set(
+        db_session,
+        exercise_id=exercise.id,
+        intensity_unit_id=unit.id,
+        intensity=100,
+        reps=5,
+    )
+    row.done = True
+    await db_session.commit()
+    # Another request moves the start time after the recap loaded the workout.
+    await db_session.execute(
+        update(Workout)
+        .where(Workout.id == workout.id)
+        .values(start_time=datetime(2026, 4, 1, tzinfo=timezone.utc))
+        .execution_options(synchronize_session=False)
+    )
+    assert workout.start_time == date
+
+    stats = await crud.get_prior_side_stats(
+        db_session, [exercise_type.id], user.id, workout
+    )
+
+    assert stats[exercise_type.id]["sides"] == {}
+
+
+@pytest.mark.parametrize("newest", ["kg", "lbs"])
+async def test_fallback_unit_tie_matches_between_recap_and_v2_stats(db_session, newest):
+    user = await _seed_user(db_session, "unit-tie@example.com")
+    workout_type = await _seed_workout_type(db_session, "Unit tie")
+    kg = await _seed_intensity_unit(db_session)
+    lbs = await _seed_intensity_unit(db_session, "Pounds", "lbs")
+    exercise_type = await _seed_exercise_type(db_session, "Unit tie")
+    date = datetime(2026, 4, 1, tzinfo=timezone.utc)
+    workout = await _seed_workout(db_session, user.id, workout_type.id, start_time=date)
+    exercises = [
+        await _seed_exercise(
+            db_session,
+            workout_id=workout.id,
+            exercise_type_id=exercise_type.id,
+            created_at=date,
+        )
+        for _ in range(2)
+    ]
+    units = [lbs, kg] if newest == "kg" else [kg, lbs]
+    for exercise, unit in zip(exercises, units):
+        await _seed_exercise_set(
+            db_session,
+            exercise_id=exercise.id,
+            intensity_unit_id=unit.id,
+            intensity=100,
+            reps=5,
+        )
+    await db_session.commit()
+
+    prior = await crud.get_prior_side_stats(
+        db_session, [exercise_type.id], user.id, workout
+    )
+    v2 = await crud.get_exercise_type_stats(
+        db_session, exercise_type.id, user.id, metrics_version=2
+    )
+
+    assert prior[exercise_type.id]["intensityUnit"]["abbreviation"] == newest
+    assert v2["intensityUnit"]["abbreviation"] == newest

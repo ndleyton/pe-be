@@ -1185,7 +1185,7 @@ async def get_exercise_type_stats(
             Exercise.deleted_at.is_(None),
             Workout.owner_id == user_id,
         )
-        .order_by(Exercise.created_at.desc())
+        .order_by(Exercise.created_at.desc(), Exercise.id.desc())
     )
     exercises = exercises_result.unique().scalars().all()
 
@@ -1611,6 +1611,8 @@ async def get_prior_side_stats(
         )
     )
     unit_id_by_type = {row.id: row.default_intensity_unit for row in types_result}
+    if not unit_id_by_type:
+        return {}
     units_by_id = {unit.id: unit for unit in await get_intensity_units(session)}
 
     types_without_unit = [
@@ -1648,23 +1650,18 @@ async def get_prior_side_stats(
             "sides": {},
         }
 
-    side = func.coalesce(ExerciseSet.side, "both").label("side")
     performed_at = func.coalesce(Workout.start_time, Workout.created_at)
     prior = (
         select(
             Exercise.exercise_type_id,
-            side,
+            func.coalesce(ExerciseSet.side, "both").label("side"),
+            performed_at.label("performed_at"),
+            Exercise.workout_id,
             ExerciseSet.reps,
             ExerciseSet.intensity,
             ExerciseSet.intensity_unit_id,
             ExerciseSet.canonical_intensity,
             ExerciseSet.canonical_intensity_unit_id,
-            func.dense_rank()
-            .over(
-                partition_by=(Exercise.exercise_type_id, side.element),
-                order_by=(performed_at.desc(), Workout.id.desc()),
-            )
-            .label("session_rank"),
         )
         .join(Workout, Exercise.workout_id == Workout.id)
         .join(ExerciseSet, ExerciseSet.exercise_id == Exercise.id)
@@ -1674,6 +1671,8 @@ async def get_prior_side_stats(
             ExerciseSet.deleted_at.is_(None),
             ExerciseSet.done.is_(True),
             Workout.owner_id == user_id,
+            # Its stored start time may move earlier after the recap loads it.
+            Workout.id != workout.id,
             performed_at < (workout.start_time or workout.created_at),
         )
         .subquery()
@@ -1691,18 +1690,28 @@ async def get_prior_side_stats(
             row, intensity_units_by_id=units_by_id, stats_intensity_unit=unit
         )
 
+    # Rank only here: a window in the shared subquery would block filter pushdown.
+    ranked = select(
+        prior,
+        func.dense_rank()
+        .over(
+            partition_by=(prior.c.exercise_type_id, prior.c.side),
+            order_by=(prior.c.performed_at.desc(), prior.c.workout_id.desc()),
+        )
+        .label("session_rank"),
+    ).subquery()
     latest_result = await session.execute(
         select(
-            prior.c.exercise_type_id,
-            prior.c.side,
-            prior.c.reps,
-            prior.c.intensity,
-            prior.c.canonical_intensity,
-            prior.c.canonical_intensity_unit_id,
+            ranked.c.exercise_type_id,
+            ranked.c.side,
+            ranked.c.reps,
+            ranked.c.intensity,
+            ranked.c.canonical_intensity,
+            ranked.c.canonical_intensity_unit_id,
             set_unit,
         )
-        .join(set_unit, set_unit.id == prior.c.intensity_unit_id)
-        .where(prior.c.session_rank == 1)
+        .join(set_unit, set_unit.id == ranked.c.intensity_unit_id)
+        .where(ranked.c.session_rank == 1)
     )
     for row in latest_result:
         side_stats = stats[row.exercise_type_id]["sides"].setdefault(
