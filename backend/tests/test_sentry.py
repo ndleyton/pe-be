@@ -34,7 +34,7 @@ def events(monkeypatch):
     )
     sentry.configure_sentry()
     yield transport.events
-    real_init()
+    real_init(dsn="")
 
 
 def test_unhandled_error_is_reported_without_user_data(events):
@@ -42,7 +42,7 @@ def test_unhandled_error_is_reported_without_user_data(events):
 
     @app.post("/boom")
     async def boom(body: dict):
-        raise RuntimeError(f"duplicate key\nDETAIL: Key (email)=({SECRET})")
+        raise RuntimeError(f"Exercise type not found: {SECRET}")
 
     response = TestClient(app, raise_server_exceptions=False).post(
         f"/boom?code={SECRET}",
@@ -52,7 +52,8 @@ def test_unhandled_error_is_reported_without_user_data(events):
 
     assert response.status_code == 500
     assert len(events) == 1
-    assert events[0]["exception"]["values"][-1]["value"] == "duplicate key"
+    assert events[0]["exception"]["values"][-1]["value"] == "[Filtered]"
+    assert events[0]["exception"]["values"][-1]["type"] == "RuntimeError"
     assert SECRET not in str(events)
     assert "sentry-trace" not in events[0]["request"]["headers"]
 
