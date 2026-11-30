@@ -19,3 +19,18 @@ updates:
       backend-dependencies:
         patterns:
           - "*"
+
+  - package-ecosystem: "docker"
+    directories:
+      - "/backend"
+      - "/pe-be-tracker-frontend"
+      - "/deploy/caddy"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      # Runtime upgrades are deliberate; take only patch and digest updates.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]

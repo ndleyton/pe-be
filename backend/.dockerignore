@@ -1,0 +1,12 @@
+# Allowlist: only what the Dockerfile copies.
+*
+!pyproject.toml
+!uv.lock
+!src
+!alembic
+!alembic.ini
+!main.py
+!run.sh
+**/.env*
+**/__pycache__
+**/*.pyc

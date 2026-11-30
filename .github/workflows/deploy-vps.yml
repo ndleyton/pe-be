@@ -176,6 +176,9 @@ jobs:
           EXERCISE_IMAGE_REJECTED_RETENTION_DAYS=${{ secrets.EXERCISE_IMAGE_REJECTED_RETENTION_DAYS || '90' }}
           EXERCISE_IMAGE_ORPHAN_GRACE_HOURS=${{ secrets.EXERCISE_IMAGE_ORPHAN_GRACE_HOURS || '24' }}
 
+          # Error tracking
+          SENTRY_DSN=${{ secrets.SENTRY_DSN || '' }}
+
           # OpenTelemetry
           OTEL_ENABLED=${{ secrets.OTEL_ENABLED || 'false' }}
           OTEL_EXPORTER_OTLP_ENDPOINT=${{ secrets.OTEL_EXPORTER_OTLP_ENDPOINT || '' }}

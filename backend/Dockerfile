@@ -1,55 +1,56 @@
-FROM python:3.11-slim
+FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
 
-# Environment
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    UV_LINK_MODE=copy
+FROM python:3.11.18-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS base
 
-# System dependencies
-RUN apt-get update && apt-get install -y \
-    build-essential \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+FROM base AS builder
 
-# Install uv (fast Python package manager)
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
-    && ln -sf /root/.local/bin/uv /usr/local/bin/uv \
-    && ln -sf /root/.local/bin/uvx /usr/local/bin/uvx
+ENV UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never
 
-# Workdir
+COPY --from=uv /uv /usr/local/bin/uv
+
 WORKDIR /app
 
 # Copy project metadata and lock file first (better caching)
 COPY pyproject.toml uv.lock ./
 
 # Install dependencies (no dev) into project venv (.venv)
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --no-cache
 
-# Ensure the project venv is used at runtime
-ENV VIRTUAL_ENV=/app/.venv
-ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+FROM base
+
+# curl is used by HEALTHCHECK and deploy/blue-green.sh
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    VIRTUAL_ENV=/app/.venv \
+    PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+# UID 1000 owns the existing production volumes. Only storage is writable by the app.
+RUN adduser --disabled-password --gecos '' --uid 1000 appuser && \
+    install -d -o appuser -g appuser .exercise_images .chat_attachments .workout_photos
+
+COPY --from=builder /app/.venv ./.venv
 
 # Copy application code
 COPY src ./src
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY main.py ./
+COPY --chmod=0755 run.sh ./
 
-# Create non-root user and fix permissions
-RUN adduser --disabled-password --gecos '' appuser && \
-    mkdir -p /app/.exercise_images && \
-    chown -R appuser:appuser /app
 USER appuser
 
 # Expose port
 EXPOSE 8000
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
-
-# Entrypoint script
-COPY --chmod=0755 run.sh /app/run.sh
+# start-period covers the migrations run.sh applies before Uvicorn starts
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD curl -fsS http://localhost:8000/health/ready || exit 1
 
 # Command to run the application
 CMD ["/app/run.sh"]

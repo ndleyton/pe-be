@@ -1,3 +1,4 @@
+from src.core import observability
 from src.core.observability import (
     _excluded_urls,
     _has_metric_export_endpoint,
@@ -65,3 +66,47 @@ def test_has_metric_export_endpoint_uses_shared_or_metric_specific(monkeypatch):
         "https://otel.example/v1/metrics",
     )
     assert _has_metric_export_endpoint() is True
+
+
+def test_shutdown_flushes_every_provider_once(monkeypatch):
+    calls = []
+
+    class _Provider:
+        def __init__(self, name, error=None):
+            self.name, self.error = name, error
+
+        def shutdown(self):
+            calls.append(self.name)
+            if self.error:
+                raise self.error
+
+    class _Langfuse:
+        def flush(self):
+            calls.append("langfuse")
+
+    monkeypatch.setattr(
+        observability,
+        "_providers",
+        [_Provider("traces", RuntimeError("exporter down")), _Provider("metrics")],
+    )
+    monkeypatch.setattr(observability, "get_langfuse_client", _Langfuse)
+    monkeypatch.setattr(
+        observability.sentry_sdk, "flush", lambda: calls.append("sentry")
+    )
+
+    observability.shutdown_observability()
+    assert calls == ["traces", "metrics", "langfuse", "sentry"]
+
+    calls.clear()
+    observability.shutdown_observability()
+    assert calls == ["langfuse", "sentry"]
+
+
+async def test_app_lifespan_shuts_down_observability(monkeypatch):
+    from src import main
+
+    calls = []
+    monkeypatch.setattr(main, "shutdown_observability", lambda: calls.append(True))
+    async with main.lifespan(main.app):
+        assert calls == []
+    assert calls == [True]
