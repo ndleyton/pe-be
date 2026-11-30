@@ -8,8 +8,8 @@ from src.core.config import settings
 def _scrub_event(event: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any]:
     """Drop user data that Sentry's PII defaults still let through."""
     for exception in event.get("exception", {}).get("values", []):
-        # Later lines hold SQL parameters, Postgres DETAIL and Pydantic input values.
-        exception["value"] = (exception.get("value") or "").split("\n", 1)[0]
+        # Messages can hold user input or SQL parameters; keep only the type and stack trace.
+        exception["value"] = "[Filtered]"
     # Keep the log template, not its interpolated arguments.
     logentry = event.get("logentry", {})
     logentry.pop("formatted", None)
