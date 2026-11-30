@@ -8,4 +8,5 @@ Type=oneshot
 WorkingDirectory=/srv/pe-be
 Environment=ENV_FILE=.env.production
 TimeoutStartSec=300
-ExecStart=/usr/bin/bash /srv/pe-be/backend/deploy/blue-green.sh run python -m src.jobs.exercise_image_cleanup
+# Stop the job inside its container first: killing the Compose client can leave it running with its lock.
+ExecStart=/usr/bin/bash /srv/pe-be/backend/deploy/blue-green.sh run timeout -k 10 270 python -m src.jobs.exercise_image_cleanup

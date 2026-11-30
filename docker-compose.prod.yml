@@ -33,8 +33,6 @@ services:
     restart: unless-stopped
     # Uvicorn's 30s drain (run.sh) plus telemetry flush; Docker's default is 10s.
     stop_grace_period: 60s
-    # A job running as PID 1 ignores SIGTERM and would outlive its systemd timeout, holding its lock.
-    init: true
     env_file:
       - ./backend/.env.production
     expose:
