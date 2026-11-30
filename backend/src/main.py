@@ -1,4 +1,5 @@
 import logging
+from contextlib import asynccontextmanager
 from time import perf_counter
 from uuid import uuid4
 
@@ -9,9 +10,10 @@ from fastapi.responses import RedirectResponse
 from httpx_oauth.oauth2 import OAuth2Error
 
 from src.core.config import settings
-from src.core.observability import configure_observability
+from src.core.observability import configure_observability, shutdown_observability
 from src.core.errors import DomainValidationError
 from src.core.logging import configure_logging, reset_request_id, set_request_id
+from src.core.sentry import configure_sentry
 from src.users.router import router as users_router
 from src.workouts.router import router as workouts_router
 from src.exercises.router import router as exercises_router
@@ -26,7 +28,17 @@ from src.sync.router import router as sync_router
 from src.mcp.router import catalog_http_app, mcp_lifespan, trainer_http_app
 
 configure_logging(settings.LOG_LEVEL)
+configure_sentry()
 logger = logging.getLogger("src.request")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        async with mcp_lifespan(app):
+            yield
+    finally:
+        shutdown_observability()
 
 
 def create_app() -> FastAPI:
@@ -38,7 +50,7 @@ def create_app() -> FastAPI:
         "version": f"2.0.0-{settings.API_VERSION}",
     }
 
-    app = FastAPI(lifespan=mcp_lifespan, **fastapi_kwargs)
+    app = FastAPI(lifespan=lifespan, **fastapi_kwargs)
 
     @app.middleware("http")
     async def log_requests(request: Request, call_next):

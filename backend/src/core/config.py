@@ -47,7 +47,6 @@ class Settings(BaseSettings):
     )
 
     API_VERSION: str = Field("v1", validation_alias="API_VERSION")
-    OPENAI_API_KEY: str = Field("", validation_alias="OPENAI_API_KEY")
     GOOGLE_AI_KEY: str = Field("", validation_alias="GOOGLE_AI_KEY")
     CHAT_MODEL: str = Field(
         "gemini-2.5-flash",
@@ -425,6 +424,7 @@ class Settings(BaseSettings):
     )
 
     LOG_LEVEL: str = Field("INFO", validation_alias="LOG_LEVEL")
+    SENTRY_DSN: str = Field("", validation_alias="SENTRY_DSN")
     OTEL_ENABLED: bool = Field(False, validation_alias="OTEL_ENABLED")
     OTEL_SERVICE_NAME: str = Field(
         "pe-be-backend", validation_alias="OTEL_SERVICE_NAME"

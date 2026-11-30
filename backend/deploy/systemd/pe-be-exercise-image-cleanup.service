@@ -7,4 +7,5 @@ After=docker.service
 Type=oneshot
 WorkingDirectory=/srv/pe-be
 Environment=ENV_FILE=.env.production
+TimeoutStartSec=300
 ExecStart=/usr/bin/bash /srv/pe-be/backend/deploy/blue-green.sh run python -m src.jobs.exercise_image_cleanup

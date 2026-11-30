@@ -1,0 +1,2 @@
+# The only root-context image (deploy/caddy/Dockerfile) copies nothing from the context.
+*
