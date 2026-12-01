@@ -24,9 +24,11 @@ timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 base_name="pe-be-postgres-${timestamp}.dump"
 tmp_dir="$(mktemp -d)"
 plain_dump="$tmp_dir/$base_name"
+partial=""
 
 cleanup() {
   rm -rf "$tmp_dir"
+  [[ -z "$partial" ]] || rm -f -- "$partial"
 }
 trap cleanup EXIT
 
@@ -43,6 +45,9 @@ if [[ ! -s "$plain_dump" ]]; then
   exit 1
 fi
 
+# A killed run must not leave a truncated file under a name the pull script accepts.
+partial="$(mktemp "$BACKUP_DIR/.partial-XXXXXX")"
+
 case "$ENCRYPTION_MODE" in
   gpg-passphrase)
     if [[ ! -f "$PASSPHRASE_FILE" ]]; then
@@ -58,7 +63,7 @@ case "$ENCRYPTION_MODE" in
       --passphrase-file "$PASSPHRASE_FILE" \
       --symmetric \
       --cipher-algo AES256 \
-      --output "$output_file" \
+      --output "$partial" \
       "$plain_dump"
     ;;
   gpg-recipient)
@@ -74,12 +79,12 @@ case "$ENCRYPTION_MODE" in
       --trust-model always \
       --recipient "$GPG_RECIPIENT" \
       --encrypt \
-      --output "$output_file" \
+      --output "$partial" \
       "$plain_dump"
     ;;
   none)
     output_file="$BACKUP_DIR/$base_name"
-    mv "$plain_dump" "$output_file"
+    mv -- "$plain_dump" "$partial"
     ;;
   *)
     echo "Unsupported ENCRYPTION_MODE: $ENCRYPTION_MODE" >&2
@@ -87,12 +92,14 @@ case "$ENCRYPTION_MODE" in
     ;;
 esac
 
-chmod 600 "$output_file"
+chmod 600 "$partial"
+sync "$partial"
+mv -- "$partial" "$output_file"
 
 if [[ "$LOCAL_RETENTION_DAYS" =~ ^[0-9]+$ ]] && (( LOCAL_RETENTION_DAYS > 0 )); then
   find "$BACKUP_DIR" \
     -type f \
-    -name 'pe-be-postgres-*.dump*' \
+    \( -name 'pe-be-postgres-*.dump*' -o -name '.partial-*' \) \
     -mtime +"$LOCAL_RETENTION_DAYS" \
     -delete
 fi

@@ -217,7 +217,8 @@ jobs:
           rsync -az --delete \
             --exclude ".git/" \
             --exclude ".github/" \
-            --exclude "/backups/" \
+            --include "/backend/deploy/backups/" \
+            --exclude "backups/" \
             --exclude "backend/.venv/" \
             --exclude "backend/.pytest_cache/" \
             --exclude "backend/.ruff_cache/" \
@@ -401,6 +402,12 @@ jobs:
             sudo systemctl is-active "$timer"
           done
 
+          # An active timer does not prove a backup works; oneshot start waits and fails with it.
+          if ! sudo systemctl start pe-be-postgres-backup.service; then
+            echo "::error::Postgres backup failed; the new backend is live. See backend/deploy/backups/README.md"
+            sudo journalctl -u pe-be-postgres-backup.service -n 20 --no-pager || true
+            exit 1
+          fi
           }
           main < /dev/null
           TIMERSEOF
