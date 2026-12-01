@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { useState } from "react";
 import { act, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { render } from "@/test/testUtils";
@@ -893,6 +894,54 @@ describe("ExerciseRow", () => {
         expect(mockOnExerciseDelete).toHaveBeenCalledWith(123);
       });
     }
+  });
+
+  it("keeps the exercise when a signed-in delete fails, then removes it once on retry", async () => {
+    const user = userEvent.setup();
+    const onExerciseDelete = vi.fn();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const rejections: Array<(error: Error) => void> = [];
+    const resolutions: Array<() => void> = [];
+    (deleteExercise as any).mockImplementation(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          resolutions.push(resolve);
+          rejections.push(reject);
+        }),
+    );
+
+    // Like the workout page, drop the row only when it reports the removal.
+    const Page = () => {
+      const [visible, setVisible] = useState(true);
+      return visible ? (
+        <ExerciseRow
+          {...defaultProps}
+          onExerciseDelete={(id) => {
+            onExerciseDelete(id);
+            setVisible(false);
+          }}
+        />
+      ) : null;
+    };
+    render(<Page />);
+
+    await user.click(screen.getAllByTestId("more-vertical-icon")[0].closest("button")!);
+    await user.click(screen.getByTestId("delete-exercise-button"));
+    expect(deleteExercise).toHaveBeenCalledExactlyOnceWith(123);
+    expect(onExerciseDelete).not.toHaveBeenCalled();
+
+    await act(async () => rejections[0](new Error("Server error")));
+    expect(onExerciseDelete).not.toHaveBeenCalled();
+    expect(screen.getByText("Bench Press")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("delete-exercise-button"));
+    expect(deleteExercise).toHaveBeenCalledTimes(2);
+    expect(onExerciseDelete).not.toHaveBeenCalled();
+
+    await act(async () => resolutions[1]());
+    expect(onExerciseDelete).toHaveBeenCalledExactlyOnceWith(123);
+    expect(screen.queryByText("Bench Press")).not.toBeInTheDocument();
+    consoleError.mockRestore();
   });
 
   it("allows clearing reps input (setting to null)", async () => {

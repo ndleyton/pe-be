@@ -106,6 +106,22 @@ describe("useRoutineEditor", () => {
     expect(result.current.hasInvalidTemplates).toBe(true);
   });
 
+  it("keeps an unsaved draft when only the unit options change", () => {
+    const { result, rerender } = renderHook(useRoutineEditor, {
+      initialProps: { availableIntensityUnits, routine },
+    });
+    act(() => result.current.setName("Unsaved draft"));
+
+    rerender({ availableIntensityUnits: [...availableIntensityUnits], routine });
+    expect(result.current.name).toBe("Unsaved draft");
+
+    rerender({
+      availableIntensityUnits,
+      routine: { ...routine, name: "Saved elsewhere" },
+    });
+    expect(result.current.name).toBe("Saved elsewhere");
+  });
+
   it("marks the editor dirty as soon as description changes", async () => {
     const { result } = renderHook(() =>
       useRoutineEditor({

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 
 import type {
   ExerciseType,
@@ -415,21 +415,7 @@ export const useRoutineEditor = ({
   routine: Routine | null;
 }) => {
   const [state, dispatch] = useReducer(routineEditorReducer, initialState);
-
-  useEffect(() => {
-    if (!routine) {
-      dispatch({ type: "initializeEmpty" });
-      return;
-    }
-
-    dispatch({
-      type: "initialize",
-      payload: {
-        routine,
-        availableIntensityUnits,
-      },
-    });
-  }, [availableIntensityUnits, routine]);
+  const initializedRoutineRef = useRef<Routine | null>(null);
 
   const comparableSnapshot = useMemo(
     () =>
@@ -454,6 +440,27 @@ export const useRoutineEditor = ({
   const hasUnsavedChanges =
     state.initialSnapshot.length > 0 &&
     comparableSnapshot !== state.initialSnapshot;
+
+  useEffect(() => {
+    if (!routine) {
+      dispatch({ type: "initializeEmpty" });
+      return;
+    }
+
+    // A new unit list alone must not replace an unsaved draft.
+    if (initializedRoutineRef.current === routine && hasUnsavedChanges) {
+      return;
+    }
+    initializedRoutineRef.current = routine;
+
+    dispatch({
+      type: "initialize",
+      payload: {
+        routine,
+        availableIntensityUnits,
+      },
+    });
+  }, [availableIntensityUnits, routine]);
 
   const hasInvalidTemplates =
     !state.name.trim() ||
