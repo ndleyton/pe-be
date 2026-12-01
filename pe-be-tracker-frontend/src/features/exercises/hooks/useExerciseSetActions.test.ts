@@ -21,7 +21,6 @@ const {
   mockDeleteExerciseSet,
   mockInvalidateQueries,
   mockUpdateExerciseSet,
-  mockDeleteGuestExercise,
   mockAuthState,
   mockToastError,
 } = vi.hoisted(() => ({
@@ -31,7 +30,6 @@ const {
   mockDeleteExerciseSet: vi.fn(),
   mockInvalidateQueries: vi.fn(),
   mockUpdateExerciseSet: vi.fn(),
-  mockDeleteGuestExercise: vi.fn(),
   mockAuthState: {
     isAuthenticated: true,
     user: { id: 1 },
@@ -73,10 +71,6 @@ vi.mock("@tanstack/react-query", async () => {
 vi.mock("@/stores", () => ({
   useAuthStore: (selector: (state: typeof mockAuthState) => unknown) =>
     selector(mockAuthState),
-  useGuestStore: (selector: (state: { deleteExercise: typeof mockDeleteGuestExercise }) => unknown) =>
-    selector({
-      deleteExercise: mockDeleteGuestExercise,
-    }),
 }));
 
 vi.mock("sonner", () => ({

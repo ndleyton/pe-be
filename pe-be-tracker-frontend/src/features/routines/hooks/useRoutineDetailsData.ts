@@ -1,19 +1,13 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { getIntensityUnits } from "@/features/exercises/api";
+import { useIntensityUnits } from "@/features/exercises/hooks/useIntensityUnits";
 import { getRoutine } from "@/features/routines/api";
-import {
-  guestIntensityUnits,
-  type RoutineIntensityUnitOption,
-} from "@/features/routines/lib/routineEditor";
 import {
   canEditRoutine,
   getRoutineEditAccessMessage,
 } from "@/features/routines/lib/routinePermissions";
 import { useAuthStore } from "@/stores";
-
-const EMPTY_UNITS: any[] = [];
 
 export const useRoutineDetailsData = (routineId: string | undefined) => {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
@@ -31,26 +25,8 @@ export const useRoutineDetailsData = (routineId: string | undefined) => {
     enabled: canFetchServerRoutine,
   });
 
-  const {
-    data: serverIntensityUnits = EMPTY_UNITS,
-    isPending: unitsPending,
-  } = useQuery({
-    queryKey: ["intensityUnits"],
-    queryFn: getIntensityUnits,
-    enabled: isAuthenticated,
-  });
-
-  const availableIntensityUnits = useMemo<RoutineIntensityUnitOption[]>(
-    () =>
-      isAuthenticated
-        ? serverIntensityUnits.map((unit) => ({
-            id: unit.id,
-            name: unit.name,
-            abbreviation: unit.abbreviation,
-          }))
-        : guestIntensityUnits,
-    [isAuthenticated, serverIntensityUnits],
-  );
+  const { intensityUnits: availableIntensityUnits, isPending: unitsPending } =
+    useIntensityUnits();
 
   const routine = useMemo(() => {
     return serverRoutine ?? null;

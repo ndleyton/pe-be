@@ -2,16 +2,13 @@ import type {
   ExerciseType,
   IntensityUnit,
 } from "@/features/exercises/api";
-import { GUEST_INTENSITY_UNITS } from "@/features/exercises/constants";
+import { KNOWN_INTENSITY_UNITS } from "@/features/exercises/constants";
 import {
   DEFAULT_DURATION_SECONDS_FOR_SPEED_SETS,
   prefersDurationForIntensityUnit,
 } from "@/features/exercises/lib/intensityUnits";
 import type { Routine, RoutineVisibility } from "@/features/routines/types";
-import type {
-  GuestExerciseType,
-  GuestIntensityUnit,
-} from "@/stores";
+import type { GuestExerciseType } from "@/stores";
 import { formatSetSummary as formatExerciseSetSummary } from "@/features/exercises/lib/setSummary";
 
 export const DATE_LABEL_LOCALE = "en-US";
@@ -19,8 +16,6 @@ export const DATE_LABEL_OPTIONS: Intl.DateTimeFormatOptions = {
   month: "short",
   day: "numeric",
 };
-
-export const guestIntensityUnits: GuestIntensityUnit[] = [...GUEST_INTENSITY_UNITS];
 
 export type RoutineExerciseTypeOption = {
   id: string | number;
@@ -31,7 +26,7 @@ export type RoutineExerciseTypeOption = {
 };
 
 export type RoutineIntensityUnitOption = Pick<
-  GuestIntensityUnit,
+  IntensityUnit,
   "id" | "name" | "abbreviation"
 >;
 
@@ -92,7 +87,6 @@ export const toRoutineExerciseTypeOption = (
 export const toRoutineIntensityUnitOption = (
   intensityUnit:
     | IntensityUnit
-    | GuestIntensityUnit
     | Routine["exercise_templates"][number]["set_templates"][number]["intensity_unit"]
     | null
     | undefined,
@@ -212,7 +206,7 @@ export const createDefaultSet = (
   const fallbackUnit =
     (defaultUnitId != null
       ? findIntensityUnitById(availableUnits, defaultUnitId)
-      : null) ?? availableUnits[0] ?? guestIntensityUnits[0];
+      : null) ?? availableUnits[0] ?? KNOWN_INTENSITY_UNITS[0];
 
   return {
     id: createTempId(),

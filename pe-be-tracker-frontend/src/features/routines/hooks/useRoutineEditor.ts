@@ -5,7 +5,7 @@ import type {
   IntensityUnit,
 } from "@/features/exercises/api";
 import type { Routine, RoutineVisibility } from "@/features/routines/types";
-import type { GuestExerciseType, GuestIntensityUnit } from "@/stores";
+import type { GuestExerciseType } from "@/stores";
 import {
   buildComparableSnapshot,
   buildEditorTemplatesFromRoutine,
@@ -59,7 +59,7 @@ type RoutineEditorAction =
     }
   | {
       type: "applyIntensityUnitSelection";
-      payload: IntensityUnit | GuestIntensityUnit;
+      payload: IntensityUnit;
     }
   | {
       type: "updateSet";
@@ -503,7 +503,7 @@ export const useRoutineEditor = ({
   );
 
   const handleIntensityUnitSelected = useCallback(
-    (selectedUnit: IntensityUnit | GuestIntensityUnit) =>
+    (selectedUnit: IntensityUnit) =>
       dispatch({
         type: "applyIntensityUnitSelection",
         payload: selectedUnit,

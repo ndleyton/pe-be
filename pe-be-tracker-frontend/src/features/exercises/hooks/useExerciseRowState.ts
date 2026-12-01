@@ -12,16 +12,9 @@ import {
   buildRepsInputs,
   getExerciseSetClientKey,
 } from "@/features/exercises/lib/exerciseRow";
-import {
-  resolveExerciseDisplayIntensityUnit,
-  type GuestIntensityUnit,
-} from "@/features/exercises/lib/intensityUnits";
-import {
-  GUEST_INTENSITY_UNITS,
-  KNOWN_INTENSITY_UNITS,
-} from "@/features/exercises/constants";
+import { resolveExerciseDisplayIntensityUnit } from "@/features/exercises/lib/intensityUnits";
+import { KNOWN_INTENSITY_UNITS } from "@/features/exercises/constants";
 import { useDebounce } from "@/shared/hooks";
-import { useAuthStore } from "@/stores";
 
 const areStringRecordValuesEqual = (
   left: Record<string, string>,
@@ -49,18 +42,14 @@ export const useExerciseRowState = ({
     updates: { notes?: string; rpe?: number | null; rir?: number | null; side?: "left" | "right" | "both" | null },
   ) => Promise<void>;
 }) => {
-  const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
-  const availableIntensityUnits = isAuthenticated
-    ? KNOWN_INTENSITY_UNITS
-    : GUEST_INTENSITY_UNITS;
   const initialIntensityUnit = resolveExerciseDisplayIntensityUnit(
     exercise,
-    availableIntensityUnits,
+    KNOWN_INTENSITY_UNITS,
     DEFAULT_INTENSITY_UNIT,
   );
-  const [currentIntensityUnit, setCurrentIntensityUnit] = useState<
-    IntensityUnit | GuestIntensityUnit
-  >(initialIntensityUnit);
+  const [currentIntensityUnit, setCurrentIntensityUnit] = useState<IntensityUnit>(
+    initialIntensityUnit,
+  );
   const [intensityInputs, setIntensityInputs] = useState<Record<string, string>>(
     () => buildIntensityInputs(exercise.exercise_sets || [], initialIntensityUnit.id),
   );
@@ -183,7 +172,7 @@ export const useExerciseRowState = ({
   }, [closeSetOptions]);
 
   const handleIntensityUnitChange = useCallback((
-    unit: IntensityUnit | GuestIntensityUnit,
+    unit: IntensityUnit,
   ) => {
     setCurrentIntensityUnit(unit);
     setExerciseSettingsOpen(false);
