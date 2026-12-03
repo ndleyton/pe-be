@@ -217,6 +217,7 @@ jobs:
           rsync -az --delete \
             --exclude ".git/" \
             --exclude ".github/" \
+            --include "/backend/deploy/backups/" \
             --exclude "backups/" \
             --exclude "backend/.venv/" \
             --exclude "backend/.pytest_cache/" \
@@ -387,27 +388,26 @@ jobs:
           }
 
           # Install or refresh the backend job timer units with the actual deploy path.
-          install_systemd_unit backend/deploy/systemd/pe-be-chat-attachment-cleanup.service
-          install_systemd_unit backend/deploy/systemd/pe-be-chat-attachment-cleanup.timer
-          install_systemd_unit backend/deploy/systemd/pe-be-exercise-image-cleanup.service
-          install_systemd_unit backend/deploy/systemd/pe-be-exercise-image-cleanup.timer
-          install_systemd_unit backend/deploy/systemd/pe-be-close-stale-open-workouts.service
-          install_systemd_unit backend/deploy/systemd/pe-be-close-stale-open-workouts.timer
-          install_systemd_unit backend/deploy/systemd/pe-be-workout-photo-cleanup.service
-          install_systemd_unit backend/deploy/systemd/pe-be-workout-photo-cleanup.timer
-
-          install_systemd_unit backend/deploy/systemd/pe-be-public-media-reconciliation.service
-          install_systemd_unit backend/deploy/systemd/pe-be-public-media-reconciliation.timer
-
-          sudo systemctl daemon-reload
-          sudo systemctl enable pe-be-chat-attachment-cleanup.timer pe-be-exercise-image-cleanup.timer pe-be-close-stale-open-workouts.timer pe-be-workout-photo-cleanup.timer pe-be-public-media-reconciliation.timer
-          sudo systemctl restart pe-be-chat-attachment-cleanup.timer pe-be-exercise-image-cleanup.timer pe-be-close-stale-open-workouts.timer pe-be-workout-photo-cleanup.timer pe-be-public-media-reconciliation.timer
-
-          for timer in pe-be-chat-attachment-cleanup pe-be-exercise-image-cleanup pe-be-close-stale-open-workouts pe-be-workout-photo-cleanup pe-be-public-media-reconciliation; do
-            sudo systemctl is-enabled "${timer}.timer"
-            sudo systemctl is-active "${timer}.timer"
+          for unit in backend/deploy/systemd/*.service backend/deploy/systemd/*.timer; do
+            install_systemd_unit "$unit"
           done
 
+          sudo systemctl daemon-reload
+
+          for timer_file in backend/deploy/systemd/*.timer; do
+            timer=$(basename "$timer_file")
+            sudo systemctl enable "$timer"
+            sudo systemctl restart "$timer"
+            sudo systemctl is-enabled "$timer"
+            sudo systemctl is-active "$timer"
+          done
+
+          # An active timer does not prove a backup works; oneshot start waits and fails with it.
+          if ! sudo systemctl start pe-be-postgres-backup.service; then
+            echo "::error::Postgres backup failed; the new backend is live. See backend/deploy/backups/README.md"
+            sudo journalctl -u pe-be-postgres-backup.service -n 20 --no-pager || true
+            exit 1
+          fi
           }
           main < /dev/null
           TIMERSEOF
