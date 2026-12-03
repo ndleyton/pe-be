@@ -1,7 +1,9 @@
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Iterable, TypeVar
 
+import sentry_sdk
 from fastapi import FastAPI
 from opentelemetry import metrics, trace
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
@@ -25,9 +27,12 @@ from opentelemetry.trace import Span
 
 from src.core.config import settings
 from src.core.database import engine
+from src.core.llm_tracing import get_langfuse_client
 
 
+logger = logging.getLogger(__name__)
 _configured = False
+_providers: list[TracerProvider | MeterProvider] = []
 _sqlalchemy_instrumentor = SQLAlchemyInstrumentor()
 _fastapi_instrumentor = FastAPIInstrumentor()
 _httpx_instrumentor = HTTPXClientInstrumentor()
@@ -177,6 +182,7 @@ def configure_observability(app: FastAPI) -> None:
         # OTLPSpanExporter reads standard OTEL_* endpoint and auth env vars.
         tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
         trace.set_tracer_provider(tracer_provider)
+        _providers.append(tracer_provider)
 
         _sqlalchemy_instrumentor.instrument(
             engine=engine.sync_engine,
@@ -195,15 +201,31 @@ def configure_observability(app: FastAPI) -> None:
             OTLPMetricExporter(),
             export_interval_millis=settings.OTEL_METRIC_EXPORT_INTERVAL_MILLIS,
         )
-        metrics.set_meter_provider(
-            MeterProvider(
-                resource=_build_resource(),
-                metric_readers=[metric_reader],
-            )
+        meter_provider = MeterProvider(
+            resource=_build_resource(),
+            metric_readers=[metric_reader],
         )
+        metrics.set_meter_provider(meter_provider)
+        _providers.append(meter_provider)
         from src.core.cache_metrics import register_response_cache_metrics
         from src.core.http_cache import response_cache
 
         register_response_cache_metrics(response_cache)
 
     _configured = True
+
+
+def _flush_langfuse() -> None:
+    if client := get_langfuse_client():
+        client.flush()
+
+
+def shutdown_observability() -> None:
+    """Flush telemetry; Uvicorn re-raises SIGTERM on exit, so atexit hooks never run."""
+    steps = [provider.shutdown for provider in _providers]
+    _providers.clear()
+    for step in (*steps, _flush_langfuse, sentry_sdk.flush):
+        try:
+            step()
+        except Exception:
+            logger.warning("Telemetry shutdown step failed", exc_info=True)
