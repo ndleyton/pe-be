@@ -238,6 +238,7 @@ async def get_visible_routines_summary(
     order_by: str = "createdAt",
     category: str | None = None,
     author: str | None = None,
+    readonly_only: bool = False,
 ) -> List[dict]:
     """Get routines visible to the current viewer as summary dictionaries mapped to RoutineSummary."""
     from src.core.observability import traced_span
@@ -247,6 +248,8 @@ async def get_visible_routines_summary(
         query = select(Routine)
         query = _apply_visibility_filter(query, user_id)
 
+        if readonly_only:
+            query = query.where(Routine.is_readonly.is_(True))
         if category is not None:
             query = query.where(Routine.category == category)
         if author is not None:
@@ -319,6 +322,24 @@ async def get_visible_routines_summary(
         span.set_attribute("routine.list.set_count_total", total_sets)
 
         return summary_list
+
+
+async def get_public_routine_exercises(
+    session: AsyncSession,
+) -> dict[int, list[tuple[str | None, str]]]:
+    """Equipment and name of every exercise in each curated public routine."""
+    result = await session.execute(
+        select(ExerciseTemplate.routine_id, ExerciseType.equipment, ExerciseType.name)
+        .join(Routine, ExerciseTemplate.routine_id == Routine.id)
+        .join(ExerciseType, ExerciseTemplate.exercise_type_id == ExerciseType.id)
+        .where(Routine.visibility == Routine.RoutineVisibility.public)
+        .where(Routine.is_readonly.is_(True))
+        .distinct()
+    )
+    exercises: dict[int, list[tuple[str | None, str]]] = {}
+    for routine_id, equipment, name in result.all():
+        exercises.setdefault(routine_id, []).append((equipment, name))
+    return exercises
 
 
 async def create_routine(
