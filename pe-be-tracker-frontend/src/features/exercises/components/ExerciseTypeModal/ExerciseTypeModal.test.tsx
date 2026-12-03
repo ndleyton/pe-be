@@ -35,9 +35,11 @@ vi.mock("@/features/exercises/api", () => ({
 vi.mock("@/stores", () => ({
   useAuthStore: (selector: (state: { isAuthenticated: boolean }) => unknown) =>
     selector({ isAuthenticated: mockIsAuthenticated }),
-  useGuestStore: (
-    selector?: (state: typeof mockGuestStore) => unknown,
-  ) => (selector ? selector(mockGuestStore) : mockGuestStore),
+  useGuestStore: Object.assign(
+    (selector?: (state: typeof mockGuestStore) => unknown) =>
+      selector ? selector(mockGuestStore) : mockGuestStore,
+    { getState: () => mockGuestStore },
+  ),
 }));
 
 describe("ExerciseTypeModal", () => {
@@ -211,6 +213,24 @@ describe("ExerciseTypeModal", () => {
     expect(screen.getByText("Medium Grip")).toBeVisible();
     await userEvent.setup().click(result);
     expect(mockOnSelect).toHaveBeenCalledWith(closeGrip);
+  });
+
+  it("selects a newly created guest exercise type", async () => {
+    const created = makeExerciseType({ id: 77, name: "Sandbag Carry" });
+    mockGuestStore.addExerciseType.mockImplementation(() => {
+      // Zustand replaces state; the snapshot this render holds stays stale.
+      mockGuestStore = { ...mockGuestStore, exerciseTypes: [created] };
+      return 77;
+    });
+    const user = userEvent.setup();
+    render(<ExerciseTypeModal isOpen onClose={mockOnClose} onSelect={mockOnSelect} />);
+
+    await user.type(screen.getByPlaceholderText(/search exercise types/i), "Sandbag Carry");
+    await user.click(
+      (await screen.findAllByRole("button", { name: /create/i }))[0],
+    );
+
+    expect(mockOnSelect).toHaveBeenCalledWith(created);
   });
 
   it("clears the search input after selecting an exercise type", async () => {

@@ -4,7 +4,6 @@ import { ChevronRight, ExternalLink, MoreVertical } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import type { Exercise, IntensityUnit } from "@/features/exercises/api";
-import type { GuestIntensityUnit } from "@/features/exercises/lib/intensityUnits";
 import { ExerciseTypeMore } from "../ExerciseTypeMore";
 import { createIntentPreload } from "@/shared/lib/createIntentPreload";
 import { cn } from "@/lib/utils";
@@ -23,7 +22,7 @@ const preloadExerciseTypeDetailsPage = createIntentPreload(() =>
 );
 
 type ExerciseRowHeaderProps = {
-  currentIntensityUnit: IntensityUnit | GuestIntensityUnit;
+  currentIntensityUnit: IntensityUnit;
   exercise: Exercise;
   exerciseNotesValue: string;
   exerciseSettingsOpen: boolean;
@@ -32,7 +31,7 @@ type ExerciseRowHeaderProps = {
   onToggleExpand: () => void;
   onExerciseDelete: () => void | Promise<void>;
   onExerciseSettingsOpenChange: (open: boolean) => void;
-  onIntensityUnitChange: (unit: IntensityUnit | GuestIntensityUnit) => void;
+  onIntensityUnitChange: (unit: IntensityUnit) => void;
 };
 
 export const ExerciseRowHeader = ({

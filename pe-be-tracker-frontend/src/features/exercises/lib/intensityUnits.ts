@@ -1,13 +1,6 @@
 import type { Exercise, IntensityUnit } from "@/features/exercises/api";
 
-export interface GuestIntensityUnit {
-  id: number;
-  name: string;
-  abbreviation: string;
-}
-
-type IntensityUnitLike = IntensityUnit | GuestIntensityUnit;
-type IntensityUnitInput = IntensityUnitLike | number;
+type IntensityUnitInput = IntensityUnit | number;
 type IntensityUnitFamily = "mass" | "speed" | "bodyweight";
 
 type IntensityUnitDefinition = {
@@ -34,7 +27,7 @@ export const getIntensityUnitDefinition = (
   unitId ? KNOWN_INTENSITY_UNIT_DEFINITIONS[unitId] ?? null : null;
 
 export const getIntensityUnitFamily = (
-  unit: IntensityUnitLike | null | undefined,
+  unit: IntensityUnit | null | undefined,
 ): IntensityUnitFamily | null =>
   getIntensityUnitDefinition(unit?.id)?.family ?? null;
 
@@ -92,9 +85,9 @@ export const convertIntensityValue = (
   return roundToThreeDecimals(baseValue / targetDefinition.toBaseFactor);
 };
 
-export const getCompatibleIntensityUnits = <T extends IntensityUnitLike>(
+export const getCompatibleIntensityUnits = <T extends IntensityUnit>(
   units: T[],
-  currentUnit: IntensityUnitLike | null | undefined,
+  currentUnit: IntensityUnit | null | undefined,
 ): T[] => {
   const currentFamily = getIntensityUnitFamily(currentUnit);
   if (!currentFamily) {
@@ -111,9 +104,9 @@ interface IntensityUnitProvider {
 export const resolveDisplayIntensityUnit = (
   items: IntensityUnitProvider[],
   defaultUnitId: number | null | undefined,
-  availableUnits: IntensityUnitLike[],
-  fallbackUnit: IntensityUnitLike,
-): IntensityUnitLike => {
+  availableUnits: IntensityUnit[],
+  fallbackUnit: IntensityUnit,
+): IntensityUnit => {
   const firstUnitId = items[0]?.intensity_unit_id;
   const preferredUnitId = firstUnitId ?? defaultUnitId;
 
@@ -126,9 +119,9 @@ export const resolveDisplayIntensityUnit = (
 
 export const resolveExerciseDisplayIntensityUnit = (
   exercise: Exercise,
-  availableUnits: IntensityUnitLike[],
-  fallbackUnit: IntensityUnitLike,
-): IntensityUnitLike =>
+  availableUnits: IntensityUnit[],
+  fallbackUnit: IntensityUnit,
+): IntensityUnit =>
   resolveDisplayIntensityUnit(
     exercise.exercise_sets,
     exercise.exercise_type.default_intensity_unit,

@@ -17,6 +17,7 @@ const {
   mockGetExerciseTypes,
   mockGuestAddExercise,
   mockGuestDeleteExercise,
+  mockGuestGetWorkout,
   mockGuestUpdateExercise,
   mockGuestUpdateWorkout,
   mockFlushGuestPersist,
@@ -26,6 +27,7 @@ const {
   mockGetExerciseTypes: vi.fn(),
   mockGuestAddExercise: vi.fn(),
   mockGuestDeleteExercise: vi.fn(),
+  mockGuestGetWorkout: vi.fn(),
   mockGuestUpdateExercise: vi.fn(),
   mockGuestUpdateWorkout: vi.fn(),
   mockFlushGuestPersist: vi.fn(() => Promise.resolve()),
@@ -69,6 +71,7 @@ vi.mock("@/stores", () => ({
       state: {
         addExercise: typeof mockGuestAddExercise;
         deleteExercise: typeof mockGuestDeleteExercise;
+        getWorkout: typeof mockGuestGetWorkout;
         updateExercise: typeof mockGuestUpdateExercise;
         updateWorkout: typeof mockGuestUpdateWorkout;
       },
@@ -77,6 +80,7 @@ vi.mock("@/stores", () => ({
     selector({
       addExercise: mockGuestAddExercise,
       deleteExercise: mockGuestDeleteExercise,
+      getWorkout: mockGuestGetWorkout,
       updateExercise: mockGuestUpdateExercise,
       updateWorkout: mockGuestUpdateWorkout,
     }),
@@ -214,6 +218,62 @@ describe("useWorkoutExerciseActions", () => {
     });
     expect(closeFinishModal).toHaveBeenCalledTimes(1);
     expect(mockNavigate).toHaveBeenCalledWith("/workouts");
+  });
+
+  it("resumes a guest workout without counting the time it was finished", () => {
+    const now = new Date("2024-01-01T13:00:00.000Z").getTime();
+    const dateNow = vi.spyOn(Date, "now").mockReturnValue(now);
+    mockGuestGetWorkout.mockReturnValue({
+      start_time: "2024-01-01T10:00:00.000Z",
+      end_time: "2024-01-01T11:00:00.000Z",
+    });
+    const { result } = renderHook(
+      () =>
+        useWorkoutExerciseActions({
+          exercises: [],
+          isAuthenticated: false,
+          onFinishModalClose: vi.fn(),
+          serverWorkout: undefined,
+          showFinishModal: false,
+          workoutId: "guest-123",
+        }),
+      { wrapper: createWrapper() },
+    );
+
+    act(() => result.current.handleResumeWorkout());
+    dateNow.mockRestore();
+
+    expect(mockGuestUpdateWorkout).toHaveBeenCalledWith("guest-123", {
+      start_time: "2024-01-01T12:00:00.000Z",
+      end_time: null,
+    });
+  });
+
+  it.each([true, false])("removes a deleted exercise (signed in: %s)", async (isAuthenticated) => {
+    const queryClient = createQueryClient();
+    const kept = makeExercise({ id: 2 });
+    queryClient.setQueryData(["exercises", "123"], [makeExercise({ id: 1 }), kept]);
+    const { result } = renderHook(
+      () =>
+        useWorkoutExerciseActions({
+          exercises: [],
+          isAuthenticated,
+          onFinishModalClose: vi.fn(),
+          serverWorkout: undefined,
+          showFinishModal: false,
+          workoutId: "123",
+        }),
+      { wrapper: createWrapper(queryClient) },
+    );
+
+    await act(() => result.current.handleExerciseDelete(1));
+
+    if (isAuthenticated) {
+      expect(queryClient.getQueryData(["exercises", "123"])).toEqual([kept]);
+      expect(mockGuestDeleteExercise).not.toHaveBeenCalled();
+    } else {
+      expect(mockGuestDeleteExercise).toHaveBeenCalledExactlyOnceWith("1");
+    }
   });
 
   it("adds a guest exercise without going through the server mutation flow", () => {

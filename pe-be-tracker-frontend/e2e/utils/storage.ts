@@ -112,3 +112,37 @@ export async function clearGuestData(page: Page): Promise<void> {
     );
   });
 }
+
+export interface PersistedGuestWorkout {
+  id: string;
+  end_time: string | null;
+  exercises: Array<{ exercise_type: { name: string } }>;
+}
+
+export async function readGuestWorkouts(
+  page: Page,
+): Promise<PersistedGuestWorkout[]> {
+  return page.evaluate(
+    ({ dbName, storeName, key }) =>
+      new Promise<PersistedGuestWorkout[]>((resolve, reject) => {
+        const request = indexedDB.open(dbName, 1);
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const read = db
+            .transaction(storeName, "readonly")
+            .objectStore(storeName)
+            .get(key);
+          read.onerror = () => {
+            db.close();
+            reject(read.error);
+          };
+          read.onsuccess = () => {
+            db.close();
+            resolve(read.result ? JSON.parse(read.result).state.workouts : []);
+          };
+        };
+      }),
+    { dbName: DB_NAME, storeName: STORE_NAME, key: GUEST_DATA_KEY },
+  );
+}

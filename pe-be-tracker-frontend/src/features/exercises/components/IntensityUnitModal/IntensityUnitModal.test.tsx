@@ -8,19 +8,6 @@ import { render, screen, waitFor } from "@/test/testUtils";
 
 import IntensityUnitModal from "./IntensityUnitModal";
 
-const mockIsAuthenticated = vi.fn();
-
-vi.mock("@/stores", () => ({
-  useAuthStore: vi.fn((selector) => {
-    const state = {
-      isAuthenticated: mockIsAuthenticated(),
-      user: null,
-    };
-
-    return selector ? selector(state) : state;
-  }),
-}));
-
 vi.mock("@/features/exercises/api", () => ({
   getIntensityUnits: vi.fn(),
 }));
@@ -55,7 +42,7 @@ const TestWrapper = ({
 describe("IntensityUnitModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockIsAuthenticated.mockReturnValue(false);
+    mockGetIntensityUnits.mockImplementation(() => new Promise(() => {}));
   });
 
   it("does not render when closed", () => {
@@ -88,7 +75,7 @@ describe("IntensityUnitModal", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows guest units as selection cards", () => {
+  it("shows known units as selection cards", () => {
     render(
       <TestWrapper>
         <IntensityUnitModal {...defaultProps} />
@@ -105,7 +92,7 @@ describe("IntensityUnitModal", () => {
     expect(screen.getByText("Imperial load")).toBeInTheDocument();
   });
 
-  it("calls onSelect with the chosen guest unit", async () => {
+  it("calls onSelect with the chosen known unit", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
 
@@ -126,32 +113,25 @@ describe("IntensityUnitModal", () => {
     });
   });
 
-  it("does not fetch server units in guest mode", () => {
+  it("keeps known units selectable when loading fails", async () => {
+    mockGetIntensityUnits.mockRejectedValue(new Error("API Error"));
+    const queryClient = createTestQueryClient();
+
     render(
-      <TestWrapper>
+      <TestWrapper queryClient={queryClient}>
         <IntensityUnitModal {...defaultProps} />
       </TestWrapper>,
     );
 
-    expect(mockGetIntensityUnits).not.toHaveBeenCalled();
-  });
-
-  it("shows loading skeletons in authenticated mode", () => {
-    mockIsAuthenticated.mockReturnValue(true);
-    mockGetIntensityUnits.mockImplementation(() => new Promise(() => {}));
-
-    render(
-      <TestWrapper>
-        <IntensityUnitModal {...defaultProps} />
-      </TestWrapper>,
-    );
-
-    const skeletons = document.querySelectorAll(".h-24.animate-pulse");
-    expect(skeletons).toHaveLength(4);
+    await waitFor(() => {
+      expect(queryClient.getQueryState(["intensityUnits"])?.status).toBe("error");
+    });
+    expect(
+      screen.getByRole("button", { name: /select kilograms \(kg\)/i }),
+    ).toBeInTheDocument();
   });
 
   it("renders server units when loaded", async () => {
-    mockIsAuthenticated.mockReturnValue(true);
     mockGetIntensityUnits.mockResolvedValue([
       { id: 1, name: "Kilograms", abbreviation: "kg" },
       { id: 2, name: "Pounds", abbreviation: "lbs" },
@@ -164,15 +144,10 @@ describe("IntensityUnitModal", () => {
       </TestWrapper>,
     );
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: /select kilograms \(kg\)/i }),
-      ).toBeInTheDocument();
-    });
-
     expect(
-      screen.getByRole("button", { name: /select reps \(reps\)/i }),
+      await screen.findByRole("button", { name: /select reps \(reps\)/i }),
     ).toBeInTheDocument();
+    expect(screen.queryByText("Bodyweight")).not.toBeInTheDocument();
     expect(screen.getByText("Rep-based effort")).toBeInTheDocument();
   });
 
@@ -180,9 +155,8 @@ describe("IntensityUnitModal", () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
 
-    mockIsAuthenticated.mockReturnValue(true);
     mockGetIntensityUnits.mockResolvedValue([
-      { id: 1, name: "Kilograms", abbreviation: "kg" },
+      { id: 6, name: "Reps", abbreviation: "reps" },
     ]);
 
     render(
@@ -193,35 +167,18 @@ describe("IntensityUnitModal", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: /select kilograms \(kg\)/i }),
+        screen.getByRole("button", { name: /select reps \(reps\)/i }),
       ).toBeInTheDocument();
     });
 
     await user.click(
-      screen.getByRole("button", { name: /select kilograms \(kg\)/i }),
+      screen.getByRole("button", { name: /select reps \(reps\)/i }),
     );
 
     expect(onSelect).toHaveBeenCalledWith({
-      id: 1,
-      name: "Kilograms",
-      abbreviation: "kg",
-    });
-  });
-
-  it("shows the error state when loading units fails", async () => {
-    mockIsAuthenticated.mockReturnValue(true);
-    mockGetIntensityUnits.mockRejectedValue(new Error("API Error"));
-
-    render(
-      <TestWrapper>
-        <IntensityUnitModal {...defaultProps} />
-      </TestWrapper>,
-    );
-
-    await waitFor(() => {
-      expect(
-        screen.getByText("Failed to load intensity units."),
-      ).toBeInTheDocument();
+      id: 6,
+      name: "Reps",
+      abbreviation: "reps",
     });
   });
 

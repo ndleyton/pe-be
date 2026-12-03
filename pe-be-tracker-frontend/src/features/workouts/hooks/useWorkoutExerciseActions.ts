@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -99,53 +99,8 @@ export const useWorkoutExerciseActions = ({
   const guestAddExercise = useGuestStore((state) => state.addExercise);
   const guestDeleteExercise = useGuestStore((state) => state.deleteExercise);
   const guestUpdateExercise = useGuestStore((state) => state.updateExercise);
+  const guestGetWorkout = useGuestStore((state) => state.getWorkout);
   const guestUpdateWorkout = useGuestStore((state) => state.updateWorkout);
-
-  const deleteExerciseMutation = useMutation({
-    mutationFn: async (_exerciseId: number | string) => {
-      return;
-    },
-    onMutate: async (exerciseId) => {
-      await queryClient.cancelQueries({ queryKey: ["exercises", workoutId] });
-      const prev = queryClient.getQueryData<Exercise[]>([
-        "exercises",
-        workoutId,
-      ]);
-      queryClient.setQueryData(
-        ["exercises", workoutId],
-        (old: Exercise[] | undefined) => {
-          if (!old) {
-            return old;
-          }
-
-          return old.filter((exercise) =>
-            String(exercise.id) !== String(exerciseId)
-          );
-        },
-      );
-      return { prev };
-    },
-    onError: (_err, _exerciseId, ctx) => {
-      if (ctx?.prev) {
-        queryClient.setQueryData(["exercises", workoutId], ctx.prev);
-      }
-    },
-    onSettled: (_data, _err, exerciseId) => {
-      queryClient.invalidateQueries({ queryKey: ["exercises", workoutId] });
-      queryClient.removeQueries({
-        queryKey: ["exercise", exerciseId],
-        exact: true,
-      });
-      queryClient.removeQueries({
-        queryKey: ["exerciseSets", "byExercise", exerciseId],
-      });
-    },
-  });
-  const deleteExerciseMutateRef = useRef(deleteExerciseMutation.mutate);
-
-  useEffect(() => {
-    deleteExerciseMutateRef.current = deleteExerciseMutation.mutate;
-  }, [deleteExerciseMutation.mutate]);
 
   const finishWorkoutMutation = useMutation({
     mutationFn: (id: string) => updateWorkoutEndTime(id, getCurrentUTCTimestamp()),
@@ -293,14 +248,27 @@ export const useWorkoutExerciseActions = ({
     },
   });
 
-  const handleExerciseDelete = useCallback((exerciseId: number | string) => {
-    if (isAuthenticated) {
-      deleteExerciseMutateRef.current(exerciseId);
+  // Signed in, the row has already deleted it on the server; drop it from the cache.
+  const handleExerciseDelete = useCallback(async (exerciseId: number | string) => {
+    if (!isAuthenticated) {
+      guestDeleteExercise(String(exerciseId));
       return;
     }
 
-    guestDeleteExercise(String(exerciseId));
-  }, [guestDeleteExercise, isAuthenticated]);
+    const exercisesQueryKey = ["exercises", workoutId];
+    await queryClient.cancelQueries({ queryKey: exercisesQueryKey });
+    queryClient.setQueryData<Exercise[]>(exercisesQueryKey, (old) =>
+      old?.filter((exercise) => String(exercise.id) !== String(exerciseId)),
+    );
+    void queryClient.invalidateQueries({ queryKey: exercisesQueryKey });
+    queryClient.removeQueries({
+      queryKey: ["exercise", exerciseId],
+      exact: true,
+    });
+    queryClient.removeQueries({
+      queryKey: ["exerciseSets", "byExercise", exerciseId],
+    });
+  }, [guestDeleteExercise, isAuthenticated, queryClient, workoutId]);
 
   const handleRegenerateRecap = useCallback(() => {
     if (workoutId && isAuthenticated) {
@@ -411,14 +379,16 @@ export const useWorkoutExerciseActions = ({
   ]);
 
   const handleResumeWorkout = useCallback(() => {
-    if (!workoutId || !serverWorkout) {
+    const workout =
+      isAuthenticated || !workoutId ? serverWorkout : guestGetWorkout(workoutId);
+    if (!workoutId || !workout) {
       console.error("No workoutId or workout available");
       return;
     }
 
     const now = Date.now();
-    const startTimeMs = new Date(serverWorkout.start_time).getTime();
-    const endTimeMs = serverWorkout.end_time ? new Date(serverWorkout.end_time).getTime() : now;
+    const startTimeMs = new Date(workout.start_time).getTime();
+    const endTimeMs = workout.end_time ? new Date(workout.end_time).getTime() : now;
 
     // Shift start time forward by the duration the workout was "finished"
     const pauseDurationMs = now - endTimeMs;
@@ -433,7 +403,7 @@ export const useWorkoutExerciseActions = ({
       start_time: newStartTime,
       end_time: null,
     });
-  }, [resumeWorkoutMutation, guestUpdateWorkout, isAuthenticated, workoutId, serverWorkout]);
+  }, [resumeWorkoutMutation, guestGetWorkout, guestUpdateWorkout, isAuthenticated, workoutId, serverWorkout]);
 
   const warmExerciseTypeModal = useCallback(() => {
     preloadExerciseTypeModal();

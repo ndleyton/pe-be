@@ -302,98 +302,6 @@ describe("useGuestStore", () => {
     expect(touchedExerciseAfter.notes).toBe("Updated notes");
   });
 
-  it("preserves untouched workouts, exercises, and sets when updating a set", () => {
-    const { result } = renderHook(() => useGuestStore());
-    let firstWorkoutId!: string;
-    let secondWorkoutId!: string;
-    let touchedExerciseId!: string;
-    let untouchedExerciseId!: string;
-    let touchedSetId!: string;
-    let untouchedSetId!: string;
-
-    act(() => {
-      firstWorkoutId = addGuestWorkout(result.current, {
-        name: "Workout A",
-      });
-
-      secondWorkoutId = addGuestWorkout(result.current, {
-        name: "Workout B",
-        start_time: "2024-01-01T11:00:00Z",
-      });
-
-      touchedExerciseId = addGuestExercise(result.current, firstWorkoutId, {
-        notes: "Touched",
-      });
-
-      untouchedExerciseId = addGuestExercise(result.current, firstWorkoutId, {
-        notes: "Untouched",
-        timestamp: "2024-01-01T10:05:00Z",
-      });
-
-      addGuestExercise(result.current, secondWorkoutId, {
-        notes: "Other workout",
-        timestamp: "2024-01-01T11:00:00Z",
-      });
-
-      touchedSetId = addGuestSet(result.current, touchedExerciseId);
-
-      untouchedSetId = addGuestSet(result.current, touchedExerciseId, {
-        reps: 8,
-        intensity: 55,
-      });
-
-      addGuestSet(result.current, untouchedExerciseId, {
-        reps: 12,
-        intensity: 40,
-        rest_time_seconds: 90,
-      });
-    });
-
-    const firstWorkoutBefore = result.current.getWorkout(firstWorkoutId)!;
-    const secondWorkoutBefore = result.current.getWorkout(secondWorkoutId)!;
-    const touchedExerciseBefore = firstWorkoutBefore.exercises.find(
-      (exercise) => exercise.id === touchedExerciseId,
-    )!;
-    const untouchedExerciseBefore = firstWorkoutBefore.exercises.find(
-      (exercise) => exercise.id === untouchedExerciseId,
-    )!;
-    const touchedSetBefore = touchedExerciseBefore.exercise_sets.find(
-      (set) => set.id === touchedSetId,
-    )!;
-    const untouchedSetBefore = touchedExerciseBefore.exercise_sets.find(
-      (set) => set.id === untouchedSetId,
-    )!;
-
-    act(() => {
-      result.current.updateExerciseSet(touchedSetId, {
-        done: true,
-      });
-    });
-
-    const firstWorkoutAfter = result.current.getWorkout(firstWorkoutId)!;
-    const secondWorkoutAfter = result.current.getWorkout(secondWorkoutId)!;
-    const touchedExerciseAfter = firstWorkoutAfter.exercises.find(
-      (exercise) => exercise.id === touchedExerciseId,
-    )!;
-    const untouchedExerciseAfter = firstWorkoutAfter.exercises.find(
-      (exercise) => exercise.id === untouchedExerciseId,
-    )!;
-    const touchedSetAfter = touchedExerciseAfter.exercise_sets.find(
-      (set) => set.id === touchedSetId,
-    )!;
-    const untouchedSetAfter = touchedExerciseAfter.exercise_sets.find(
-      (set) => set.id === untouchedSetId,
-    )!;
-
-    expect(firstWorkoutAfter).not.toBe(firstWorkoutBefore);
-    expect(secondWorkoutAfter).toBe(secondWorkoutBefore);
-    expect(touchedExerciseAfter).not.toBe(touchedExerciseBefore);
-    expect(untouchedExerciseAfter).toBe(untouchedExerciseBefore);
-    expect(touchedSetAfter).not.toBe(touchedSetBefore);
-    expect(untouchedSetAfter).toBe(untouchedSetBefore);
-    expect(touchedSetAfter.done).toBe(true);
-  });
-
   it("creates exercises from a server routine", () => {
     const { result } = renderHook(() => useGuestStore());
     let workoutId!: string;
@@ -453,99 +361,15 @@ describe("useGuestStore", () => {
     expect(workout.exercises[0].exercise_sets[0].done).toBe(false);
   });
 
-  it("provides utility methods to find workouts and exercises", () => {
+  it("finds a workout by id", () => {
     const { result } = renderHook(() => useGuestStore());
     let workoutId!: string;
-    let exerciseId!: string;
 
     act(() => {
       workoutId = addGuestWorkout(result.current);
-      exerciseId = addGuestExercise(result.current, workoutId);
     });
 
-    const workout = result.current.getWorkout(workoutId);
-    expect(workout).toBeDefined();
-    expect(workout!.name).toBe("Test Workout");
-
-    const exercise = result.current.getExercise(exerciseId);
-    expect(exercise).toBeDefined();
-    expect(exercise!.workout_id).toBe(workoutId);
-  });
-
-  it("handles soft delete and restore for exercises", () => {
-    const { result } = renderHook(() => useGuestStore());
-    let workoutId!: string;
-    let exerciseId!: string;
-
-    act(() => {
-      workoutId = addGuestWorkout(result.current);
-      exerciseId = addGuestExercise(result.current, workoutId);
-    });
-
-    // Exercise should be active initially
-    expect(result.current.getActiveExercises(workoutId)).toHaveLength(1);
-
-    // Soft delete the exercise
-    act(() => {
-      result.current.softDeleteExercise(exerciseId);
-    });
-
-    // Exercise should be soft deleted (not in active list)
-    expect(result.current.getActiveExercises(workoutId)).toHaveLength(0);
-
-    // But still exist in the workout
-    const workout = result.current.getWorkout(workoutId);
-    expect(workout!.exercises).toHaveLength(1);
-    expect(workout!.exercises[0].deleted_at).toBeTruthy();
-
-    // Restore the exercise
-    act(() => {
-      result.current.restoreExercise(exerciseId);
-    });
-
-    // Exercise should be active again
-    expect(result.current.getActiveExercises(workoutId)).toHaveLength(1);
-    const restoredWorkout = result.current.getWorkout(workoutId);
-    expect(restoredWorkout!.exercises[0].deleted_at).toBeNull();
-  });
-
-  it("handles soft delete and restore for exercise sets", () => {
-    const { result } = renderHook(() => useGuestStore());
-    let workoutId!: string;
-    let exerciseId!: string;
-    let setId!: string;
-
-    act(() => {
-      workoutId = addGuestWorkout(result.current);
-      exerciseId = addGuestExercise(result.current, workoutId);
-      setId = addGuestSet(result.current, exerciseId);
-    });
-
-    // Set should be active initially
-    expect(result.current.getActiveSets(exerciseId)).toHaveLength(1);
-
-    // Soft delete the set
-    act(() => {
-      result.current.softDeleteExerciseSet(setId);
-    });
-
-    // Set should be soft deleted (not in active list)
-    expect(result.current.getActiveSets(exerciseId)).toHaveLength(0);
-
-    // But still exist in the exercise
-    const exercise = result.current.getExercise(exerciseId);
-    expect(exercise!.exercise_sets).toHaveLength(1);
-    expect(exercise!.exercise_sets[0].deleted_at).toBeTruthy();
-
-    // Restore the set
-    act(() => {
-      result.current.restoreExerciseSet(setId);
-    });
-
-    // Set should be active again
-    expect(result.current.getActiveSets(exerciseId)).toHaveLength(1);
-    const restoredExercise = result.current.getExercise(exerciseId);
-    expect(restoredExercise!.exercise_sets[0].deleted_at).toBeNull();
+    expect(result.current.getWorkout(workoutId)?.name).toBe("Test Workout");
   });
 
   it("does not reuse a soft-deleted set's position for a new set", () => {
@@ -556,13 +380,20 @@ describe("useGuestStore", () => {
       const workoutId = addGuestWorkout(result.current);
       exerciseId = addGuestExercise(result.current, workoutId);
       addGuestSet(result.current, exerciseId);
-      const deletedSetId = addGuestSet(result.current, exerciseId);
-      result.current.softDeleteExerciseSet(deletedSetId);
+      addGuestSet(result.current, exerciseId);
+      // Older versions persisted soft-deleted sets.
+      const [firstSet, secondSet] =
+        useGuestStore.getState().workouts[0].exercises[0].exercise_sets;
+      result.current.updateExercise(exerciseId, {
+        exercise_sets: [
+          firstSet,
+          { ...secondSet, deleted_at: "2024-01-01T10:00:00Z" },
+        ],
+      });
       addGuestSet(result.current, exerciseId);
     });
 
-    const positions = result.current
-      .getExercise(exerciseId)!
+    const positions = result.current.workouts[0].exercises[0]
       .exercise_sets.map((set) => set.position);
     expect(positions).toEqual([0, 1, 2]);
   });
@@ -701,10 +532,10 @@ describe("useGuestStore", () => {
       const store = useGuestStore.getState();
       const workoutId = addGuestWorkout(store, { name });
       const exerciseId = addGuestExercise(useGuestStore.getState(), workoutId);
-      const setId = addGuestSet(useGuestStore.getState(), exerciseId, {
+      addGuestSet(useGuestStore.getState(), exerciseId, {
         reps: 10,
       });
-      return { workoutId, setId };
+      return { workoutId, exerciseId };
     };
 
     beforeEach(() => {
@@ -717,7 +548,12 @@ describe("useGuestStore", () => {
       const resolveSync = deferSync();
 
       const syncPromise = useGuestStore.getState().syncWithServer();
-      useGuestStore.getState().updateExerciseSet(edited.setId, { reps: 12 });
+      const editedSets = useGuestStore
+        .getState()
+        .getWorkout(edited.workoutId)!.exercises[0].exercise_sets;
+      useGuestStore.getState().updateExercise(edited.exerciseId, {
+        exercise_sets: editedSets.map((set) => ({ ...set, reps: 12 })),
+      });
 
       // The dispatched payload is the pre-edit snapshot.
       const sent = mockSyncGuestDataToServer.mock.calls[0][0].workouts;
