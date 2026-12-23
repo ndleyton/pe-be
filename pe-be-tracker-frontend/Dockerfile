@@ -15,7 +15,7 @@ COPY . .
 ARG VITE_API_BASE_URL
 RUN test -n "$VITE_API_BASE_URL" && pnpm run build
 
-FROM nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+FROM nginx:1.31.0-alpine@sha256:2f07d83bf561b506400dc183b1b2003803e39efbd22451f848adaba14d28c7c7
 
 COPY --from=builder /app/dist /usr/share/nginx/html
 
