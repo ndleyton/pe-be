@@ -84,10 +84,11 @@ position        INTEGER NOT NULL  CHECK (position >= 0)
 superset_group  SMALLINT NULL     CHECK (superset_group IS NULL OR superset_group >= 0)
 ```
 
-- Backfill `position` with `ROW_NUMBER() OVER (PARTITION BY workout_id ORDER BY id) - 1` (and `PARTITION BY recipe_id` for templates).
+- Backfill `position`: on `exercises` (which uses soft-delete via `deleted_at`), assign dense positions to active rows with `ROW_NUMBER() OVER (PARTITION BY workout_id ORDER BY id) - 1` (`WHERE deleted_at IS NULL`) and set soft-deleted rows to `0` (satisfying `NOT NULL` and `position >= 0`). On `exercise_templates` (no `deleted_at`), backfill with `ROW_NUMBER() OVER (PARTITION BY recipe_id ORDER BY id) - 1`.
 - Index: replace the ordering use of `ix_exercises_workout_id_active_id` with a query that orders by `(position, id)`. The existing index still covers the filter. A unique active-position index, like the one on sets, is optional. Skip it at first, because guest sync and concurrent inserts make it a source of 409s for little benefit.
 - `superset_group` is a small integer with no cross-workout meaning. **The server assigns labels; clients never invent persisted labels.**
-  - Allocation: every write that creates or changes groups first takes `SELECT ... FOR UPDATE` on the parent `workouts` row (routines: the `recipes` row, which `update_routine` already locks). A new group gets `max(superset_group) + 1` read under that lock. Concurrent writers to the same workout are serialized by the row lock, so two new groups cannot receive the same label.
+  - Allocation: every write that creates or changes groups first takes `SELECT ... FOR UPDATE` on the parent `workouts` row (routines: the `recipes` row, which `update_routine` already locks). A new group gets `max(superset_group) + 1` read over active rows (`deleted_at IS NULL` on `exercises`) under that lock. Concurrent writers to the same workout are serialized by the row lock, so two new groups cannot receive the same label.
+  - Soft-delete (`delete_exercise` / `ExerciseService.remove_exercise` and `soft_delete_exercise`): clear `superset_group = NULL` on the soft-deleted row. Deleting a member can leave a 1-member group; readers already treat singletons as ungrouped, so cleaning up the remaining sibling on delete is optional (clearing it would require locking the parent workout and updating siblings).
   - `ExerciseCreate` takes `superset_with_exercise_id` rather than a raw label: the server joins that exercise's group or allocates a new label for the pair.
   - The exercise-order endpoint treats submitted `superset_group` values as request-scoped keys. Under the lock it renumbers groups densely (`0..n-1` by first member's position), so labels are always derived server-side.
   - Guest sync creates exercises ungrouped, then sends one exercise-order request with the guest labels as request-scoped keys.
@@ -98,7 +99,7 @@ superset_group  SMALLINT NULL     CHECK (superset_group IS NULL OR superset_grou
 - `ExerciseRead` / `ExerciseTemplateRead`: add `position`, `superset_group`.
 - `ExerciseCreate`: optional `position` (default: append) and `superset_with_exercise_id` (see allocation above).
 - `ExerciseUpdate`: allow `superset_group: null` only (leave group). Joining or reshaping groups goes through the exercise-order endpoint.
-- New `PATCH /api/v1/workouts/{workout_id}/exercise-order` taking `[{exercise_id, position, superset_group}]`, applied in one transaction with normalization. It mirrors the existing `reorder_set_templates` pattern. Routines get the equivalent field in the template-tree schema, plus an optional reorder endpoint if the editor needs it.
+- New `PUT /api/v1/workouts/{workout_id}/exercise-order` taking `expected_exercise_ids` and `exercises: [{exercise_id, position, superset_group}]`, applied in one transaction with normalization. Mirrors `reorder_set_templates` and `reorder_exercise_set_list`: returns `409 order_changed` if the workout's current active (`deleted_at IS NULL`) exercise order does not match `expected_exercise_ids`, and `422` if the submitted `exercise_id`s are not a complete, duplicate-free permutation of the workout's active exercises. Routines get the equivalent field in the template-tree schema, plus an optional reorder endpoint if the editor needs it.
 - All read paths order exercises by `(position, id)`. Add `order_by="(ExerciseTemplate.position, ExerciseTemplate.id)"` to `Routine.exercise_templates`.
 
 Compatibility for clients that omit the new fields:
@@ -113,7 +114,7 @@ Compatibility for clients that omit the new fields:
 
 ### Phase 1: Duplicate exercise (frontend + one backend fix)
 
-1. `useWorkoutExerciseActions`: add `handleDuplicateExercise(exercise, { copySets })`. Signed-in: reuse `addExerciseMutation`, then create sets. Prefer one request: extend `ExerciseCreate` with optional `exercise_sets` if not already accepted; otherwise sequential set POSTs. Guest: `guestAddExercise` with cloned sets that get new IDs.
+1. `useWorkoutExerciseActions`: add `handleDuplicateExercise(exercise, { copySets })`. Signed-in: reuse `addExerciseMutation`, then issue sequential set `POST`s (`ExerciseCreate` currently has no `exercise_sets` field; keeping sequential `POST`s avoids adding a second backend API change in Phase 1). Guest: `guestAddExercise` with cloned sets that get new IDs.
 2. `ExerciseRowHeader`: add a "Duplicate" menu item next to delete.
 3. Stats (metrics v1 only): make v1 "last workout" in `get_exercise_type_stats` aggregate all exercise instances of that type in the latest workout, not just the latest exercise row. Metrics v2 already groups by workout and is unchanged.
 4. Tests: hook tests for both guest and signed-in branches (shared fixtures in `src/test/fixtures/`), plus a backend stats test with two same-type exercises in one workout for v1 (and a v2 regression assertion).
@@ -122,7 +123,7 @@ Compatibility for clients that omit the new fields:
 
 1. Migration plus model fields. Update `ExerciseRead`, `ExerciseCreate`, `ExerciseUpdate`, and the template schemas.
 2. Order all exercise reads by `(position, id)`: `get_exercises_for_workout`, the routine relationship, the routine preview query, and history/MCP readers.
-3. Copy `position` and `superset_group` in `create_workout_from_routine`, `clone_public_workout_to_private_routine`, `_clone_routine` / `clone_program`, and routine full-tree updates.
+3. Copy/populate `position` and `superset_group` across all exercise and template creation/copy paths: `create_workout_from_routine`, `clone_public_workout_to_private_routine`, `_clone_routine` / `clone_program`, `update_routine`, `create_routine`, `create_routine_admin`, and `PersonalizedRoutineService.create_routine_idempotent` (`backend/src/routines/routine_creation_service.py`, setting `position` from array order).
 4. Exercise-order endpoint with normalization (contiguous groups, dense positions, drop singleton groups).
 5. Guest store: add the fields to `GuestExercise`, set `position` on add, write a persisted-store migration that backfills positions from array order, and update `syncGuestData` to send `position` on create, then one exercise-order request carrying the guest group labels.
 6. Frontend:
