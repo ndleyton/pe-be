@@ -10,4 +10,8 @@ echo "Migrations complete."
 
 # Start the application
 echo "Starting Uvicorn server..."
-exec uvicorn src.main:app --host 0.0.0.0 --port 8000
+# Trust forwarded headers only from private addresses (Caddy's IP on the Docker network is dynamic).
+exec uvicorn src.main:app --host 0.0.0.0 --port 8000 \
+  --proxy-headers \
+  --forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}" \
+  --timeout-graceful-shutdown 30
