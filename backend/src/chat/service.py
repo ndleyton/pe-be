@@ -5,11 +5,12 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, ClassVar, Dict, List, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any, ClassVar, Dict, List, Literal, Optional
 from uuid import uuid4
 
 from langfuse import Langfuse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.chat.crud import (
@@ -30,12 +31,21 @@ from src.chat.llm_client import (
     LLMClient,
     ToolDefinition,
 )
+from src.chat.recommendations import (
+    RankedRecommendation,
+    RecommendationFilters,
+    rank_recommendations,
+)
 from src.chat.schemas import (
     ChatExerciseSubstitutionItem,
     ChatExerciseSubstitutionSource,
     ChatExerciseSubstitutionsEvent,
     ChatRoutineCreatedEvent,
     ChatRoutineEventRoutine,
+    ChatRoutineProgramRecommendationItem,
+    ChatRoutineProgramRecommendedEvent,
+    ChatRoutineRecommendationItem,
+    ChatRoutineRecommendedEvent,
     ChatMessage,
     ChatMessagePart,
     ChatWorkoutCreatedEvent,
@@ -59,6 +69,14 @@ from src.exercises.intensity_units import (
 from src.exercises.substitution_service import ExerciseSubstitutionService
 from src.exercises.crud import get_exercises_for_workout
 from src.exercises.set_display import format_set_summary
+from src.routine_programs.crud import (
+    get_public_program_exercises,
+    get_visible_programs_summary,
+)
+from src.routines.crud import (
+    get_public_routine_exercises,
+    get_visible_routines_summary,
+)
 from src.routines.models import Routine
 from src.routines.schemas import (
     AdminRoutineCreate,
@@ -115,6 +133,68 @@ class ExerciseSubstitutionArgs(BaseModel):
         if self.exercise_name is None and self.exercise_type_id is None:
             raise ValueError("exercise_name or exercise_type_id is required")
         return self
+
+
+_RECOMMENDATION_PAGE_SIZE = 1000
+_RecommendationEquipment = Literal[
+    "band",
+    "barbell",
+    "bench",
+    "bodyweight",
+    "cable",
+    "dumbbell",
+    "ez bar",
+    "kettlebell",
+    "machine",
+    "pull-up bar",
+    "smith machine",
+]
+_ExcludableEquipment = Literal[_RecommendationEquipment, "gym"]
+
+
+class RoutineRecommendationArgs(BaseModel):
+    # A misplaced limit must fail the call instead of being dropped.
+    model_config = ConfigDict(
+        extra="forbid",
+        # Gemini tool declarations do not need this key.
+        json_schema_extra=lambda schema: schema.pop("additionalProperties", None),
+    )
+
+    query: str = Field(..., min_length=1)
+    goal: str | None = None
+    experience_level: str | None = None
+    available_equipment: list[_RecommendationEquipment] = Field(
+        default_factory=list,
+        description=(
+            "Everything the user has, only when that limits what they can do. "
+            "Use ['bodyweight'] for no equipment. Leave empty for a full gym, a mere "
+            "preference, or when unknown."
+        ),
+    )
+    excluded_equipment: list[_ExcludableEquipment] = Field(
+        default_factory=list,
+        description=(
+            "Equipment or places the user cannot or will not use, e.g. 'gym' for "
+            "'I can't go to the gym'. Do not include equipment they said is fine."
+        ),
+    )
+    excluded_exercises: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Exercises, movements or training types to avoid, one per item, "
+            "e.g. ['squat', 'lunge', 'cardio']."
+        ),
+    )
+    days_per_week: int | None = Field(default=None, ge=1, le=7)
+    session_length_minutes: int | None = Field(default=None, ge=1, le=300)
+    constraints: str | None = Field(
+        default=None,
+        description=(
+            "Injuries or other limits the fields above cannot express, e.g. "
+            "'knee injury'. Leave empty if there are none."
+        ),
+    )
+    limit: int = Field(default=3, ge=1, le=3)
 
 
 class PersonalizedRoutineSetArgs(BaseModel):
@@ -305,6 +385,11 @@ class ChatService:
             return "I logged your workout. You can open it below."
         if isinstance(latest_event, ChatExerciseSubstitutionsEvent):
             return "I found grounded substitutions for you. You can review them below."
+        if isinstance(
+            latest_event,
+            (ChatRoutineRecommendedEvent, ChatRoutineProgramRecommendedEvent),
+        ):
+            return "I found grounded library recommendations for you. You can review them below."
         return None
 
     @classmethod
@@ -356,9 +441,13 @@ class ChatService:
         self._workout_saved_this_request = False
         self._routine_created_this_request = False
         self._exercise_substitutions_generated_this_request = False
+        self._existing_routines_generated_this_request = False
+        self._existing_routine_programs_generated_this_request = False
         self._pending_chat_events: list[
             ChatWorkoutCreatedEvent
             | ChatRoutineCreatedEvent
+            | ChatRoutineRecommendedEvent
+            | ChatRoutineProgramRecommendedEvent
             | ChatExerciseSubstitutionsEvent
         ] = []
 
@@ -719,6 +808,245 @@ class ChatService:
                 for item in suggestions
             ],
         )
+
+    async def _load_all_public_summaries(
+        self, fetch_page: Callable[..., Awaitable[list[dict[str, Any]]]]
+    ) -> list[dict[str, Any]]:
+        # shortcut: ranks the whole public library in memory, filter in SQL once
+        # it outgrows a few pages.
+        # Keyed by id because rows added between pages shift the offset.
+        summaries: dict[int, dict[str, Any]] = {}
+        offset = 0
+        while True:
+            page = await fetch_page(
+                self.session,
+                None,
+                offset=offset,
+                limit=_RECOMMENDATION_PAGE_SIZE,
+                # Users control the text of their own public items, so only
+                # admin-curated ones may reach another user's chat.
+                readonly_only=True,
+            )
+            summaries.update((summary["id"], summary) for summary in page)
+            if len(page) < _RECOMMENDATION_PAGE_SIZE:
+                return list(summaries.values())
+            offset += _RECOMMENDATION_PAGE_SIZE
+
+    @staticmethod
+    def _unverified_limits_note(ranked: list[RankedRecommendation]) -> str:
+        limits = sorted({limit for item in ranked for limit in item.unverified})
+        if not limits:
+            return ""
+        return (
+            f" NOT VERIFIED against the user's stated limits: {', '.join(limits)}. "
+            "Tell the user this was not checked, do not claim these fit, and offer a "
+            "custom routine."
+        )
+
+    @staticmethod
+    def _recommendation_filters_from_args(
+        args: RoutineRecommendationArgs,
+    ) -> RecommendationFilters:
+        return RecommendationFilters(
+            query=args.query,
+            goal=args.goal,
+            experience_level=args.experience_level,
+            available_equipment=tuple(args.available_equipment),
+            excluded_equipment=tuple(args.excluded_equipment),
+            excluded_exercises=tuple(args.excluded_exercises),
+            days_per_week=args.days_per_week,
+            session_length_minutes=args.session_length_minutes,
+            constraints=args.constraints,
+        )
+
+    async def _recommend_existing_routines(self, **kwargs) -> str:
+        if self._existing_routines_generated_this_request:
+            return (
+                "ROUTINES ALREADY RECOMMENDED. Existing routine recommendations have "
+                "already been generated in this conversation turn. No action taken."
+            )
+
+        try:
+            args = RoutineRecommendationArgs(**kwargs)
+            if not self.session:
+                return "Failed to recommend routines: no database session available."
+
+            filters = self._recommendation_filters_from_args(args)
+            summaries = await self._load_all_public_summaries(
+                get_visible_routines_summary
+            )
+            if (
+                filters.available_equipment
+                or filters.excluded_equipment
+                or filters.excluded_exercises
+            ):
+                exercises = await get_public_routine_exercises(self.session)
+                summaries = [
+                    {**summary, "exercises": exercises.get(summary["id"], [])}
+                    for summary in summaries
+                ]
+            ranked = rank_recommendations(
+                summaries,
+                filters,
+                preview_key="exercise_names_preview",
+                limit=args.limit,
+            )
+
+            if not ranked:
+                return (
+                    "NO STRONG ROUTINE MATCH FOUND. No public browseable routine "
+                    "matched the request with enough confidence. Ask one short "
+                    "follow-up question or offer to create a custom routine if the "
+                    "user wants one."
+                )
+
+            if ranked[0].is_strong:
+                ranked = ranked[:1]
+
+            self._existing_routines_generated_this_request = True
+            self._pending_chat_events.append(
+                ChatRoutineRecommendedEvent(
+                    type="routine_recommended",
+                    title=(
+                        "Recommended routine"
+                        if len(ranked) == 1
+                        else "Recommended routines"
+                    ),
+                    query=args.query,
+                    recommendations=[
+                        ChatRoutineRecommendationItem(
+                            id=item.summary["id"],
+                            name=item.summary["name"],
+                            description=item.summary.get("description"),
+                            author=item.summary.get("author"),
+                            category=item.summary.get("category"),
+                            exercise_count=item.summary.get("exercise_count", 0),
+                            set_count=item.summary.get("set_count", 0),
+                            exercise_names_preview=item.summary.get(
+                                "exercise_names_preview", []
+                            ),
+                            score=round(item.score, 2),
+                            reason=item.reason,
+                        )
+                        for item in ranked
+                    ],
+                )
+            )
+
+            candidates = ", ".join(
+                f"{item.summary['name']} (id={item.summary['id']}, score={item.score:.2f})"
+                for item in ranked
+            )
+            if ranked[0].is_strong:
+                return (
+                    "GROUNDED ROUTINE RECOMMENDATION READY. Found a strong existing "
+                    f"public routine match: {candidates}. Do not call "
+                    "create_personalized_routine unless the user explicitly rejects "
+                    "this match and asks for a custom routine."
+                )
+            return (
+                "GROUNDED ROUTINE RECOMMENDATIONS READY. Public routine candidates: "
+                f"{candidates}. Only recommend routines from this list."
+                f"{self._unverified_limits_note(ranked)}"
+            )
+        except Exception as exc:
+            return f"Failed to recommend routines: {exc}"
+
+    async def _recommend_existing_routine_programs(self, **kwargs) -> str:
+        if self._existing_routine_programs_generated_this_request:
+            return (
+                "ROUTINE PROGRAMS ALREADY RECOMMENDED. Existing routine program "
+                "recommendations have already been generated in this conversation "
+                "turn. No action taken."
+            )
+
+        try:
+            args = RoutineRecommendationArgs(**kwargs)
+            if not self.session:
+                return "Failed to recommend routine programs: no database session available."
+
+            filters = self._recommendation_filters_from_args(args)
+            summaries = await self._load_all_public_summaries(
+                get_visible_programs_summary
+            )
+            if (
+                filters.available_equipment
+                or filters.excluded_equipment
+                or filters.excluded_exercises
+            ):
+                exercises = await get_public_program_exercises(self.session)
+                summaries = [
+                    {**summary, "exercises": exercises.get(summary["id"], [])}
+                    for summary in summaries
+                ]
+            ranked = rank_recommendations(
+                summaries,
+                filters,
+                preview_key="day_labels_preview",
+                limit=args.limit,
+                is_program=True,
+            )
+
+            if not ranked:
+                return (
+                    "NO STRONG ROUTINE PROGRAM MATCH FOUND. No public browseable "
+                    "routine program matched the request with enough confidence. Ask "
+                    "one short follow-up question or explain that chat can create one "
+                    "workout routine at a time if the user wants custom creation."
+                )
+
+            if ranked[0].is_strong:
+                ranked = ranked[:1]
+
+            self._existing_routine_programs_generated_this_request = True
+            self._pending_chat_events.append(
+                ChatRoutineProgramRecommendedEvent(
+                    type="routine_program_recommended",
+                    title=(
+                        "Recommended program"
+                        if len(ranked) == 1
+                        else "Recommended programs"
+                    ),
+                    query=args.query,
+                    recommendations=[
+                        ChatRoutineProgramRecommendationItem(
+                            id=item.summary["id"],
+                            name=item.summary["name"],
+                            description=item.summary.get("description"),
+                            author=item.summary.get("author"),
+                            category=item.summary.get("category"),
+                            source_label=item.summary.get("source_label"),
+                            day_count=item.summary.get("day_count", 0),
+                            routine_count=item.summary.get("routine_count", 0),
+                            day_labels_preview=item.summary.get(
+                                "day_labels_preview", []
+                            ),
+                            score=round(item.score, 2),
+                            reason=item.reason,
+                        )
+                        for item in ranked
+                    ],
+                )
+            )
+
+            candidates = ", ".join(
+                f"{item.summary['name']} (id={item.summary['id']}, score={item.score:.2f})"
+                for item in ranked
+            )
+            if ranked[0].is_strong:
+                return (
+                    "GROUNDED ROUTINE PROGRAM RECOMMENDATION READY. Found a strong "
+                    f"existing public program match: {candidates}. Do not call "
+                    "create_personalized_routine unless the user explicitly asks for "
+                    "a custom single routine instead."
+                )
+            return (
+                "GROUNDED ROUTINE PROGRAM RECOMMENDATIONS READY. Public program "
+                f"candidates: {candidates}. Only recommend programs from this list."
+                f"{self._unverified_limits_note(ranked)}"
+            )
+        except Exception as exc:
+            return f"Failed to recommend routine programs: {exc}"
 
     async def _get_last_exercise_performance(
         self, exercise_name: str, limit: int = 1
@@ -1186,6 +1514,33 @@ class ChatService:
                 ),
             ),
             ToolDefinition(
+                name="recommend_existing_routines",
+                handler=self._recommend_existing_routines,
+                args_model=RoutineRecommendationArgs,
+                description=(
+                    "Use this tool when the user asks to recommend, suggest, find, "
+                    "show, or choose a routine/template from the library. Pass user "
+                    "intent fields such as goal, experience_level, "
+                    "session_length_minutes and days_per_week when "
+                    "available, and every equipment, exercise or injury limit. "
+                    "Do not pass internal IDs. The tool returns only "
+                    "grounded public routine matches; do not invent routine names."
+                ),
+            ),
+            ToolDefinition(
+                name="recommend_existing_routine_programs",
+                handler=self._recommend_existing_routine_programs,
+                args_model=RoutineRecommendationArgs,
+                description=(
+                    "Use this tool when the user asks for a multi-day routine "
+                    "program, split, weekly plan, or ordered routine collection from "
+                    "the library. Pass days_per_week when provided, and "
+                    "every equipment, exercise or injury limit. Do not pass "
+                    "internal IDs. The tool returns only grounded public program "
+                    "matches; do not invent program names."
+                ),
+            ),
+            ToolDefinition(
                 name="create_personalized_routine",
                 handler=self._create_personalized_routine,
                 args_model=PersonalizedRoutineArgs,
@@ -1224,7 +1579,13 @@ class ChatService:
         return """
 Routine creation policy:
 - Only create or save a routine when the user explicitly asks for creation or saving.
-- If the user wants advice only, respond in prose and do not call create_personalized_routine.
+- If the user asks to recommend, suggest, find, show, choose, or asks what routine they should use, call recommend_existing_routines or recommend_existing_routine_programs before discussing specific library items.
+- For multi-day splits, weekly plans, or programs, call recommend_existing_routine_programs before falling back to single-routine creation limits.
+- If a strong existing routine or program match is returned, explain why it fits and do not call create_personalized_routine.
+- If a recommendation result lists limits that were NOT VERIFIED, tell the user they were not checked, never say the item is safe or suitable for them, and offer a custom routine.
+- Pass every limit the user stated to the recommendation tools: available_equipment, excluded_equipment, excluded_exercises, or constraints for anything else such as injuries. Keep only what the user wants in query.
+- If no suitable existing routine or program is found, ask one short follow-up or offer custom creation; do not call create_personalized_routine unless the user explicitly agrees.
+- If the user wants general programming advice only, respond in prose and do not call create_personalized_routine.
 - When the user asks for exercise alternatives, substitutions, or swaps for a specific exercise, call recommend_exercise_substitutions.
 - For exercise substitutions, ask one brief follow-up question about equipment or constraints before calling recommend_exercise_substitutions unless the user already gave that context.
 - When the user answers the follow-up question, pass their answer in context_notes to recommend_exercise_substitutions so the grounded list can be reranked.
@@ -1241,7 +1602,7 @@ Routine creation policy:
 - Do not put RPE or RIR into intensity_unit.
 - intensity_unit is the quantitative load or time domain, and can be omitted when the exercise's default unit should apply.
 - If intensity_unit is omitted, omit the field entirely; do not send an empty string.
-- If the user asks for a multi-day split, explain that you can create one workout routine at a time in this phase.
+- If the user asks to create a multi-day split and no program recommendation fits, explain that you can create one workout routine at a time in this phase and offer to start with the first day.
 - Do not call create_personalized_routine more than once per request.
 """.strip()
 
@@ -1335,6 +1696,8 @@ For workout logs, offer to help analyze performance and suggest improvements."""
         self._workout_saved_this_request = False
         self._routine_created_this_request = False
         self._exercise_substitutions_generated_this_request = False
+        self._existing_routines_generated_this_request = False
+        self._existing_routine_programs_generated_this_request = False
         self._pending_chat_events = []
         conversation = None
         persisted_history: list[ChatMessage] = []

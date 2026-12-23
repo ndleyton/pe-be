@@ -1,3 +1,4 @@
+from collections import Counter
 from collections.abc import Sequence
 from typing import Optional
 
@@ -298,10 +299,13 @@ async def get_visible_programs_summary(
     order_by: str = "createdAt",
     category: str | None = None,
     author: str | None = None,
+    readonly_only: bool = False,
 ) -> list[dict]:
     query = select(RoutineProgram)
     query = _apply_visibility_filter(query, user_id)
 
+    if readonly_only:
+        query = query.where(RoutineProgram.is_readonly.is_(True))
     if category is not None:
         query = query.where(RoutineProgram.category == category)
     if author is not None:
@@ -375,6 +379,7 @@ async def get_visible_programs_summary(
                 "is_readonly": program.is_readonly,
                 "times_used": program.times_used,
                 "day_count": len(days),
+                "weekly_frequency": _weekly_frequency(days),
                 "routine_count": len(distinct_routine_ids),
                 "exercise_count": exercise_count,
                 "set_count": set_count,
@@ -385,6 +390,37 @@ async def get_visible_programs_summary(
         )
 
     return summary_list
+
+
+async def get_public_program_exercises(
+    session: AsyncSession,
+) -> dict[int, list[tuple[str | None, str]]]:
+    """Equipment and name of every exercise in each curated public program."""
+    result = await session.execute(
+        select(RoutineProgramDay.program_id, ExerciseType.equipment, ExerciseType.name)
+        .join(RoutineProgram, RoutineProgramDay.program_id == RoutineProgram.id)
+        .join(
+            ExerciseTemplate,
+            RoutineProgramDay.routine_id == ExerciseTemplate.routine_id,
+        )
+        .join(ExerciseType, ExerciseTemplate.exercise_type_id == ExerciseType.id)
+        .where(RoutineProgram.visibility == RoutineProgram.ProgramVisibility.public)
+        .where(RoutineProgram.is_readonly.is_(True))
+        .distinct()
+    )
+    exercises: dict[int, list[tuple[str | None, str]]] = {}
+    for program_id, equipment, name in result.all():
+        exercises.setdefault(program_id, []).append((equipment, name))
+    return exercises
+
+
+def _weekly_frequency(days: Sequence[RoutineProgramDay]) -> int | None:
+    """Sessions per week, or None when weeks differ or are only partly numbered."""
+    weeks = Counter(day.week_number for day in days)
+    if None in weeks and len(weeks) > 1:
+        return None
+    counts = set(weeks.values())
+    return counts.pop() if len(counts) == 1 else None
 
 
 async def get_visible_programs(
