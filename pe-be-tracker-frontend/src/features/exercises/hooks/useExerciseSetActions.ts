@@ -31,7 +31,7 @@ import {
   prefersDurationForIntensityUnit,
 } from "@/features/exercises/lib/intensityUnits";
 import { type SetValueMode } from "@/features/exercises/lib/setValue";
-import { useAuthStore, useGuestStore } from "@/stores";
+import { useAuthStore } from "@/stores";
 
 type SetField = "weight" | "reps" | "duration_seconds";
 
@@ -57,7 +57,6 @@ export const useExerciseSetActions = ({
   const userId = useAuthStore((state) => state.user?.id);
   const pairInFlightRef = useRef(false);
   const pendingDeletionsRef = useRef(new Set<string>());
-  const guestDeleteExercise = useGuestStore((state) => state.deleteExercise);
   const queryClient = useQueryClient();
 
   const isUnsavedExercise =
@@ -710,15 +709,13 @@ export const useExerciseSetActions = ({
     try {
       if (isAuthenticated) {
         await deleteExercise(exercise.id);
-      } else {
-        guestDeleteExercise(String(exercise.id));
       }
 
       onExerciseDelete?.(exercise.id);
     } catch (error) {
       console.error("Error deleting exercise:", error);
     }
-  }, [exercise.id, guestDeleteExercise, isAuthenticated, isUnsavedExercise, onExerciseDelete]);
+  }, [exercise.id, isAuthenticated, isUnsavedExercise, onExerciseDelete]);
 
   const pendingPairSetKeys = useMemo(
     () =>

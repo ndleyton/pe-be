@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { clearGuestData } from "./utils/storage";
+import { clearGuestData, readGuestWorkouts } from "./utils/storage";
 import { openWorkoutForm, renameWorkout } from "./utils/workouts";
 
 // Helper function to dismiss common overlays that might interfere with clicks
@@ -38,7 +38,7 @@ test.describe("Guest Mode Workout Creation", () => {
     await clearGuestData(page);
   });
 
-  test("should allow a guest user to create a workout", async ({ page }) => {
+  test("should persist a guest workout through resume, delete and reload", async ({ page }) => {
     // Enhanced error logging to catch React loading issues
     const jsErrors: string[] = [];
     page.on("console", (msg) => {
@@ -111,6 +111,75 @@ test.describe("Guest Mode Workout Creation", () => {
       timeout: 10000,
     });
     await expect(page.locator(`h2:has-text("${workoutName}")`)).toBeVisible();
+
+    // 8. Create a custom exercise: it is added once, without reselecting it
+    const exerciseName = `Guest Exercise ${Date.now()}`;
+    const exerciseRow = page.locator("h3").filter({ hasText: exerciseName });
+    await page.getByRole("button", { name: "Add Exercise" }).click();
+    await page.getByPlaceholder(/search exercise types/i).fill(exerciseName);
+    await page.getByRole("button", { name: /create/i }).first().click();
+    await expect(exerciseRow).toHaveCount(1);
+
+    const workoutUrl = page.url();
+    const workoutId = new URL(workoutUrl).pathname.split("/").pop();
+    // Reload only after the write lands, so the checks below test persistence.
+    const expectPersisted = (active: boolean, exercises: string[]) =>
+      expect
+        .poll(async () => {
+          const workout = (await readGuestWorkouts(page)).find(
+            ({ id }) => id === workoutId,
+          );
+          return (
+            workout && {
+              active: workout.end_time === null,
+              exercises: workout.exercises.map(
+                ({ exercise_type }) => exercise_type.name,
+              ),
+            }
+          );
+        })
+        .toEqual({ active, exercises });
+
+    // 9. Finish, then resume from the finished workout
+    const finishButton = page.getByRole("button", {
+      name: "Floating action button",
+      exact: true,
+    });
+    const resumeButton = page.getByRole("button", { name: "Resume Workout" });
+    await finishButton.click();
+    await page
+      .getByRole("button", { name: "Finish Workout", exact: true })
+      .last()
+      .click();
+    await expect(page).toHaveURL(/\/workouts$/);
+    await expectPersisted(false, [exerciseName]);
+    await page.goto(workoutUrl);
+    await resumeButton.click();
+    await expect(resumeButton).toHaveCount(0);
+    await expectPersisted(true, [exerciseName]);
+
+    // 10. Still active, with its exercise, after a reload
+    await page.reload();
+    await expect(exerciseRow).toHaveCount(1);
+    await expect(finishButton).toBeVisible();
+    await expect(resumeButton).toHaveCount(0);
+
+    // 11. A deleted exercise stays gone after a reload
+    await page
+      .getByRole("button", { name: /^(Show|Hide) details$/ })
+      .locator('button[aria-haspopup="dialog"]')
+      .click();
+    await page.getByRole("button", { name: "Delete Exercise" }).click();
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Delete Exercise" })
+      .click();
+    await expect(exerciseRow).toHaveCount(0);
+    await expectPersisted(true, []);
+    await page.reload();
+    await expect(page.locator(`h2:has-text("${workoutName}")`)).toBeVisible();
+    await expect(finishButton).toBeVisible();
+    await expect(exerciseRow).toHaveCount(0);
   });
 
   // Playwright disposes this test's isolated context, including its storage.

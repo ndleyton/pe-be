@@ -8,7 +8,6 @@ import type { GuestExerciseSet } from "@/stores";
 import { formatDecimal } from "@/utils/format";
 import {
   convertIntensityValue,
-  type GuestIntensityUnit,
 } from "@/features/exercises/lib/intensityUnits";
 import { formatDurationInputValue } from "@/features/exercises/lib/setValue";
 
@@ -21,7 +20,7 @@ export interface ExerciseRowProps {
   onToggleExpand?: (exerciseId: number | string) => void;
 }
 
-export const DEFAULT_INTENSITY_UNIT: IntensityUnit | GuestIntensityUnit = {
+export const DEFAULT_INTENSITY_UNIT: IntensityUnit = {
   id: 1,
   name: "Kilograms",
   abbreviation: "kg",

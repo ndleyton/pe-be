@@ -39,6 +39,8 @@ services:
     container_name: pe-be-backend-blue
     restart: unless-stopped
     logging: *logging
+    # Uvicorn's 30s drain (run.sh) plus telemetry flush; Docker's default is 10s.
+    stop_grace_period: 60s
     env_file:
       - ./backend/.env.production
     expose:

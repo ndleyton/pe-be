@@ -21,9 +21,7 @@ import { migrateGuestData } from "./guestStoreMigration";
 import { createInitialGuestData } from "./guestStoreSeedData";
 import {
   removeExerciseById,
-  removeExerciseSetById,
   updateExerciseById,
-  updateExerciseSetById,
   updateWorkoutById,
 } from "./guestStoreWorkoutTree";
 
@@ -45,12 +43,6 @@ export interface GuestExerciseType {
   muscles?: Array<{ id: number; name: string }>;
   muscle_groups?: string[];
   images?: string[];
-}
-
-export interface GuestIntensityUnit {
-  id: number;
-  name: string;
-  abbreviation: string;
 }
 
 export interface GuestExerciseSet {
@@ -138,8 +130,6 @@ interface GuestActions {
   ) => string;
   updateExercise: (id: string, updates: Partial<GuestExercise>) => void;
   deleteExercise: (id: string) => void;
-  softDeleteExercise: (id: string) => void;
-  restoreExercise: (id: string) => void;
 
   addExerciseSet: (
     exerciseSet: Omit<
@@ -147,30 +137,19 @@ interface GuestActions {
       "id" | "created_at" | "updated_at" | "side" | "position"
     > & Partial<Pick<GuestExerciseSet, "side" | "position">>,
   ) => string;
-  updateExerciseSet: (id: string, updates: Partial<GuestExerciseSet>) => void;
-  deleteExerciseSet: (id: string) => void;
-  softDeleteExerciseSet: (id: string) => void;
-  restoreExerciseSet: (id: string) => void;
 
   addExerciseType: (
     exerciseType: Omit<GuestExerciseType, "id" | "times_used">,
   ) => string;
   updateExerciseType: (id: string, updates: Partial<GuestExerciseType>) => void;
 
-  addWorkoutType: (workoutType: Omit<GuestWorkoutType, "id">) => string;
-  updateWorkoutType: (id: string, updates: Partial<GuestWorkoutType>) => void;
   createExercisesFromRoutine: (
     routine: Routine,
     workoutId: string,
   ) => string[];
 
-  // Utility methods
-  getActiveExercises: (workoutId?: string) => GuestExercise[];
-  getActiveSets: (exerciseId?: string) => GuestExerciseSet[];
-
   clear: () => void;
   getWorkout: (id: string) => GuestWorkout | undefined;
-  getExercise: (id: string) => GuestExercise | undefined;
   syncWithServer: () => Promise<SyncResult>;
   setHydrated: (hydrated: boolean) => void;
 }
@@ -293,28 +272,6 @@ export const useGuestStore = create<GuestStore>()(
         }));
       },
 
-      softDeleteExercise: (id) => {
-        const now = getCurrentUTCTimestamp();
-        set((state) => ({
-          workouts: updateExerciseById(state.workouts, id, (exercise) => ({
-            ...exercise,
-            deleted_at: now,
-            updated_at: now,
-          })),
-        }));
-      },
-
-      restoreExercise: (id) => {
-        const now = getCurrentUTCTimestamp();
-        set((state) => ({
-          workouts: updateExerciseById(state.workouts, id, (exercise) => ({
-            ...exercise,
-            deleted_at: null,
-            updated_at: now,
-          })),
-        }));
-      },
-
       addExerciseSet: (exerciseSet) => {
         const state = get();
         const id = generateRandomId();
@@ -322,7 +279,7 @@ export const useGuestStore = create<GuestStore>()(
         const parentExercise = state.workouts
           .flatMap((workout) => workout.exercises)
           .find((exercise) => exercise.id === exerciseSet.exercise_id);
-        // Include soft-deleted sets: they are still synced and can be restored,
+        // Include soft-deleted sets from older versions: they are still synced,
         // so reusing their position would create a duplicate.
         const nextPosition = parentExercise
           ? Math.max(-1, ...parentExercise.exercise_sets
@@ -355,45 +312,6 @@ export const useGuestStore = create<GuestStore>()(
         return id;
       },
 
-      updateExerciseSet: (id, updates) => {
-        const now = getCurrentUTCTimestamp();
-        set((state) => ({
-          workouts: updateExerciseSetById(state.workouts, id, (set) => ({
-            ...set,
-            ...updates,
-            updated_at: now,
-          })),
-        }));
-      },
-
-      deleteExerciseSet: (id) => {
-        set((state) => ({
-          workouts: removeExerciseSetById(state.workouts, id),
-        }));
-      },
-
-      softDeleteExerciseSet: (id) => {
-        const now = getCurrentUTCTimestamp();
-        set((state) => ({
-          workouts: updateExerciseSetById(state.workouts, id, (set) => ({
-            ...set,
-            deleted_at: now,
-            updated_at: now,
-          })),
-        }));
-      },
-
-      restoreExerciseSet: (id) => {
-        const now = getCurrentUTCTimestamp();
-        set((state) => ({
-          workouts: updateExerciseSetById(state.workouts, id, (set) => ({
-            ...set,
-            deleted_at: null,
-            updated_at: now,
-          })),
-        }));
-      },
-
       addExerciseType: (exerciseType) => {
         const id = generateRandomId();
         const newExerciseType: GuestExerciseType = {
@@ -417,27 +335,6 @@ export const useGuestStore = create<GuestStore>()(
         }));
       },
 
-      addWorkoutType: (workoutType) => {
-        const id = generateRandomId();
-        const newWorkoutType: GuestWorkoutType = {
-          ...workoutType,
-          id,
-        };
-
-        set((state) => ({
-          workoutTypes: [...state.workoutTypes, newWorkoutType],
-        }));
-
-        return id;
-      },
-
-      updateWorkoutType: (id, updates) => {
-        set((state) => ({
-          workoutTypes: state.workoutTypes.map((type) =>
-            type.id === id ? { ...type, ...updates } : type,
-          ),
-        }));
-      },
       createExercisesFromRoutine: (routine, workoutId) => {
         const state = get();
         const workout = state.workouts.find((w) => w.id === workoutId);
@@ -504,48 +401,6 @@ export const useGuestStore = create<GuestStore>()(
 
       getWorkout: (id) => {
         return get().workouts.find((workout) => workout.id === id);
-      },
-
-      getExercise: (id) => {
-        const { workouts } = get();
-        for (const workout of workouts) {
-          const exercise = workout.exercises.find((ex) => ex.id === id);
-          if (exercise) return exercise;
-        }
-        return undefined;
-      },
-
-      getActiveExercises: (workoutId?: string) => {
-        const { workouts } = get();
-        if (workoutId) {
-          const workout = workouts.find((w) => w.id === workoutId);
-          return workout
-            ? workout.exercises.filter((ex) => !ex.deleted_at)
-            : [];
-        }
-        return workouts.flatMap((w) =>
-          w.exercises.filter((ex) => !ex.deleted_at),
-        );
-      },
-
-      getActiveSets: (exerciseId?: string) => {
-        const { workouts } = get();
-        if (exerciseId) {
-          for (const workout of workouts) {
-            const exercise = workout.exercises.find(
-              (ex) => ex.id === exerciseId,
-            );
-            if (exercise) {
-              return exercise.exercise_sets.filter((set) => !set.deleted_at);
-            }
-          }
-          return [];
-        }
-        return workouts.flatMap((w) =>
-          w.exercises.flatMap((ex) =>
-            ex.exercise_sets.filter((set) => !set.deleted_at),
-          ),
-        );
       },
 
       syncWithServer: async () => {

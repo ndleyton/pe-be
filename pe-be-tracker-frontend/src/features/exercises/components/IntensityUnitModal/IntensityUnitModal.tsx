@@ -1,10 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import { Skeleton } from "@/shared/components/ui/skeleton";
-
-import { getIntensityUnits, IntensityUnit } from "@/features/exercises/api";
-import { GUEST_INTENSITY_UNITS } from "@/features/exercises/constants";
+import type { IntensityUnit } from "@/features/exercises/api";
+import { useIntensityUnits } from "@/features/exercises/hooks/useIntensityUnits";
 import { cn } from "@/lib/utils";
-import { useAuthStore } from "@/stores";
 import {
   Dialog,
   DialogContent,
@@ -13,16 +9,10 @@ import {
   DialogTitle,
 } from "@/shared/components/ui";
 
-interface GuestIntensityUnit {
-  id: number;
-  name: string;
-  abbreviation: string;
-}
-
 interface IntensityUnitModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelect: (unit: IntensityUnit | GuestIntensityUnit) => void;
+  onSelect: (unit: IntensityUnit) => void;
 }
 
 const UNIT_DESCRIPTIONS: Record<string, string> = {
@@ -35,7 +25,7 @@ const UNIT_DESCRIPTIONS: Record<string, string> = {
   reps: "Rep-based effort",
 };
 
-const getUnitDescription = (unit: IntensityUnit | GuestIntensityUnit) =>
+const getUnitDescription = (unit: IntensityUnit) =>
   UNIT_DESCRIPTIONS[unit.abbreviation.toLowerCase()] ?? "Used to track effort";
 
 const getDisplayAbbreviation = (abbreviation: string) =>
@@ -45,8 +35,8 @@ const IntensityUnitOption = ({
   unit,
   onSelect,
 }: {
-  unit: IntensityUnit | GuestIntensityUnit;
-  onSelect: (unit: IntensityUnit | GuestIntensityUnit) => void;
+  unit: IntensityUnit;
+  onSelect: (unit: IntensityUnit) => void;
 }) => (
   <button
     type="button"
@@ -78,19 +68,7 @@ const IntensityUnitModal = ({
   onClose,
   onSelect,
 }: IntensityUnitModalProps) => {
-  const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
-  const {
-    data: serverIntensityUnits = [],
-    isLoading,
-    error,
-  } = useQuery({
-    queryKey: ["intensityUnits"],
-    queryFn: getIntensityUnits,
-    enabled: isAuthenticated,
-  });
-
-  const intensityUnits: Array<IntensityUnit | GuestIntensityUnit> =
-    isAuthenticated ? serverIntensityUnits : GUEST_INTENSITY_UNITS;
+  const { intensityUnits } = useIntensityUnits();
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
@@ -109,31 +87,15 @@ const IntensityUnitModal = ({
           </DialogDescription>
         </DialogHeader>
 
-        {isAuthenticated && isLoading ? (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {Array.from({ length: 4 }).map((_, idx) => (
-              <Skeleton key={idx} className="h-24 rounded-2xl" />
-            ))}
-          </div>
-        ) : null}
-
-        {isAuthenticated && error ? (
-          <p className="text-destructive text-center text-sm">
-            Failed to load intensity units.
-          </p>
-        ) : null}
-
-        {(!isAuthenticated || (!isLoading && !error)) && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {intensityUnits.map((unit) => (
-              <IntensityUnitOption
-                key={unit.id}
-                unit={unit}
-                onSelect={onSelect}
-              />
-            ))}
-          </div>
-        )}
+        <div className="grid gap-3 sm:grid-cols-2">
+          {intensityUnits.map((unit) => (
+            <IntensityUnitOption
+              key={unit.id}
+              unit={unit}
+              onSelect={onSelect}
+            />
+          ))}
+        </div>
       </DialogContent>
     </Dialog>
   );

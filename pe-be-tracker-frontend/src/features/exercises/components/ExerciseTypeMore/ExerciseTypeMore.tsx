@@ -1,12 +1,6 @@
 
-import { useQuery } from "@tanstack/react-query";
-import { Skeleton } from "@/shared/components/ui/skeleton";
-import { getIntensityUnits, IntensityUnit } from "@/features/exercises/api";
-import { GUEST_INTENSITY_UNITS } from "@/features/exercises/constants";
-import {
-  type GuestIntensityUnit,
-} from "@/features/exercises/lib/intensityUnits";
-import { useAuthStore } from "@/stores";
+import type { IntensityUnit } from "@/features/exercises/api";
+import { useIntensityUnits } from "@/features/exercises/hooks/useIntensityUnits";
 import {
   Button,
   AlertDialog,
@@ -22,8 +16,8 @@ import {
 import { Trash2 } from "lucide-react";
 
 interface ExerciseTypeMoreProps {
-  currentIntensityUnit?: IntensityUnit | GuestIntensityUnit;
-  onIntensityUnitChange: (unit: IntensityUnit | GuestIntensityUnit) => void;
+  currentIntensityUnit?: IntensityUnit;
+  onIntensityUnitChange: (unit: IntensityUnit) => void;
   onExerciseDelete: () => void;
   disableExerciseDelete?: boolean;
   onClose?: () => void;
@@ -36,20 +30,7 @@ const ExerciseTypeMore = ({
   disableExerciseDelete = false,
   onClose,
 }: ExerciseTypeMoreProps) => {
-  // Get state from stores
-  const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
-  const {
-    data: serverIntensityUnits = [],
-    isLoading,
-    error,
-  } = useQuery({
-    queryKey: ["intensityUnits"],
-    queryFn: getIntensityUnits,
-    enabled: isAuthenticated, // Only fetch when authenticated
-  });
-
-  const intensityUnits: Array<IntensityUnit | GuestIntensityUnit> =
-    isAuthenticated ? serverIntensityUnits : GUEST_INTENSITY_UNITS;
+  const { intensityUnits } = useIntensityUnits();
 
   const getDisplayAbbreviation = (abbreviation: string) =>
     abbreviation.toUpperCase();
@@ -63,41 +44,25 @@ const ExerciseTypeMore = ({
           Intensity Unit
         </h4>
 
-        {isAuthenticated && isLoading && (
-          <div className="grid grid-cols-2 gap-3">
-            {Array.from({ length: 4 }).map((_, idx) => (
-              <Skeleton key={idx} className="h-10 rounded-lg" />
-            ))}
-          </div>
-        )}
-
-        {isAuthenticated && error && (
-          <p className="text-destructive text-center text-sm">
-            Failed to load intensity units.
-          </p>
-        )}
-
-        {(!isAuthenticated || (!isLoading && !error)) && (
-          <div className="grid grid-cols-2 gap-2">
-            {intensityUnits.map((unit) => (
-              <button
-                key={unit.id}
-                onClick={() => onIntensityUnitChange(unit)}
-                className={`w-full rounded px-3 py-2 text-left text-sm transition-colors ${
-                  currentIntensityUnit?.id === unit.id
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted hover:bg-accent text-muted-foreground"
-                }`}
-                aria-label={`Select ${unit.name} (${getDisplayAbbreviation(unit.abbreviation)})`}
-              >
-                <span className="font-medium uppercase">
-                  {getDisplayAbbreviation(unit.abbreviation)}
-                </span>
-                <span className="block text-xs opacity-75">{unit.name}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="grid grid-cols-2 gap-2">
+          {intensityUnits.map((unit) => (
+            <button
+              key={unit.id}
+              onClick={() => onIntensityUnitChange(unit)}
+              className={`w-full rounded px-3 py-2 text-left text-sm transition-colors ${
+                currentIntensityUnit?.id === unit.id
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted hover:bg-accent text-muted-foreground"
+              }`}
+              aria-label={`Select ${unit.name} (${getDisplayAbbreviation(unit.abbreviation)})`}
+            >
+              <span className="font-medium uppercase">
+                {getDisplayAbbreviation(unit.abbreviation)}
+              </span>
+              <span className="block text-xs opacity-75">{unit.name}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Delete Exercise Section */}

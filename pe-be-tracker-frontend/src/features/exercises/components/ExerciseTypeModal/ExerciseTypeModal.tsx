@@ -145,11 +145,12 @@ const ExerciseTypeModal = ({
         description: payload.description ?? null,
         default_intensity_unit: payload.default_intensity_unit ?? 1,
       });
-      return guestData.exerciseTypes.find((exerciseType) => {
+      // Read the store directly: the rendered list predates this add.
+      return useGuestStore.getState().exerciseTypes.find((exerciseType) => {
         return exerciseType.id === newExerciseTypeId;
       });
     },
-    [guestActions, guestData.exerciseTypes],
+    [guestActions],
   );
   const {
     showCreateButton,

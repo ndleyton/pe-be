@@ -15,6 +15,7 @@ from src.core.database import async_session_maker
 from src.core.logging import configure_logging
 from src.core.config import settings
 from src.core.model_registry import ensure_model_registry_loaded
+from src.core.sentry import configure_sentry
 
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ class JobRunResult:
 
 def configure_job_runtime() -> None:
     configure_logging(settings.LOG_LEVEL)
+    configure_sentry()
 
 
 def advisory_lock_key_for_job(job_name: str) -> int:
