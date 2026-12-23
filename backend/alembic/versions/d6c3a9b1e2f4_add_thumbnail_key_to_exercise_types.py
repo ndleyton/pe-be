@@ -1,7 +1,7 @@
 """add thumbnail_key to exercise_types
 
 Revision ID: d6c3a9b1e2f4
-Revises: 20261117_0001
+Revises: 20261128_0001
 Create Date: 2026-04-03 19:15:00.000000
 
 """
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "d6c3a9b1e2f4"
-down_revision: Union[str, None] = "20261117_0001"
+down_revision: Union[str, None] = "20261128_0001"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

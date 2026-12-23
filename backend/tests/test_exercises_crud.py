@@ -929,7 +929,15 @@ async def test_update_exercise_type_recomputes_thumbnail_key(db_session):
         ExerciseTypeUpdate(name="Treadmill Sprint"),
     )
 
-    assert renamed.thumbnail_key == "cardio"
+    assert renamed.thumbnail_key == "chest"
+
+    recategorized = await crud.update_exercise_type(
+        db_session,
+        renamed,
+        ExerciseTypeUpdate(category="cardio"),
+    )
+
+    assert recategorized.thumbnail_key == "cardio"
 
 
 async def test_exercise_type_visibility_filters_by_user_and_status(db_session):

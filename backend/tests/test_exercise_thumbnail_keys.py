@@ -1,3 +1,5 @@
+import pytest
+
 from src.exercises.thumbnail_keys import (
     THUMBNAIL_KEY_CARDIO,
     THUMBNAIL_KEY_FULL_BODY,
@@ -46,4 +48,36 @@ def test_determine_thumbnail_key_matches_cardio_words_not_substrings():
             exercise_name="Crunch", primary_muscle_group_names=["Core"]
         )
         == "core"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "group", "expected"),
+    [
+        ("Dumbbell Walking Lunge", "Legs", "legs"),
+        ("Seated Cable Rowing", "Back", "back"),
+        ("Air Bike", "Core", "core"),
+    ],
+)
+def test_determine_thumbnail_key_prefers_muscles_over_cardio_name(
+    name, group, expected
+):
+    assert (
+        determine_thumbnail_key(
+            exercise_name=name,
+            category="strength",
+            primary_muscle_group_names=[group],
+        )
+        == expected
+    )
+
+
+def test_determine_thumbnail_key_cardio_category_beats_muscles():
+    assert (
+        determine_thumbnail_key(
+            exercise_name="Jogging, Treadmill",
+            category="cardio",
+            primary_muscle_group_names=["Legs"],
+        )
+        == THUMBNAIL_KEY_CARDIO
     )

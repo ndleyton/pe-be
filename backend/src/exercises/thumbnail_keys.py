@@ -54,6 +54,12 @@ def normalize_thumbnail_key_from_muscle_group(
     return _MUSCLE_GROUP_TO_THUMBNAIL_KEY.get(muscle_group_name.strip().lower())
 
 
+def _mentions_cardio(text: str | None) -> bool:
+    # Whole-word match: substrings misfire ("crunch" contains "run").
+    words = re.findall(r"[a-z]+", (text or "").lower())
+    return not _CARDIO_KEYWORDS.isdisjoint(words)
+
+
 def determine_thumbnail_key(
     *,
     exercise_name: str | None = None,
@@ -61,11 +67,7 @@ def determine_thumbnail_key(
     muscle_group_names: Sequence[str] = (),
     primary_muscle_group_names: Sequence[str] = (),
 ) -> str:
-    # Whole-word match: substrings misfire ("crunch" contains "run").
-    words = set(
-        re.findall(r"[a-z]+", f"{exercise_name or ''} {category or ''}".lower())
-    )
-    if words & _CARDIO_KEYWORDS:
+    if _mentions_cardio(category):
         return THUMBNAIL_KEY_CARDIO
 
     candidate_groups = (
@@ -77,6 +79,9 @@ def determine_thumbnail_key(
         if (normalized := normalize_thumbnail_key_from_muscle_group(group_name))
     ]
     if not normalized_groups:
+        # Names are only a fallback: "Walking Lunge" is a leg exercise.
+        if _mentions_cardio(exercise_name):
+            return THUMBNAIL_KEY_CARDIO
         return THUMBNAIL_KEY_OTHER
 
     counts = Counter(normalized_groups)
