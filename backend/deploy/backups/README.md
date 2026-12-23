@@ -32,7 +32,6 @@ sudo install -d -m 700 /root/.config
 sudo sh -c 'openssl rand -base64 48 > /root/.config/pe-be-backup-passphrase'
 sudo chmod 600 /root/.config/pe-be-backup-passphrase
 sudo tee /root/.config/pe-be-backup.env >/dev/null <<'EOF'
-APP_DIR=/srv/pe-be
 COMPOSE_FILE=docker-compose.prod.yml
 BACKUP_DIR=/var/backups/pe-be/postgres
 ENCRYPTION_MODE=gpg-passphrase
@@ -42,7 +41,7 @@ EOF
 sudo chmod 600 /root/.config/pe-be-backup.env
 ```
 
-Install the systemd timer:
+The VPS deploy workflow installs and enables the systemd timer. To install it manually:
 
 ```bash
 cd /srv/pe-be

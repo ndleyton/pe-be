@@ -26,7 +26,7 @@ The older units in this directory still assume `/srv/pe-be`. On hosts that use a
 
 ## Install
 
-Copy both files to `/etc/systemd/system/` on the VPS:
+The VPS deploy workflow installs every unit in this directory (rewriting `/srv/pe-be` to the deploy path) and enables every timer. To install manually, copy the files to `/etc/systemd/system/` on the VPS:
 
 ```bash
 sudo cp backend/deploy/systemd/pe-be-chat-attachment-cleanup.service /etc/systemd/system/
